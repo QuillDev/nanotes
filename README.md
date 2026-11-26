@@ -1,15 +1,15 @@
 <p align="center">
-  <img src="assets/logo.svg" alt="NaNotes" width="320" />
+  <img src="assets/logo.svg" alt="nanotes" width="320" />
 </p>
 
-<h1 align="center">NaNotes</h1>
+<h1 align="center">nanotes</h1>
 
-NaNotes is a Nako-styled floating Markdown scratchpad backed by a local notes folder. It's built for people who want a quick, always-a-hotkey-away notepad whose notes stay as plain `.md` files — one file per note, no proprietary database.
+nanotes is a nako-styled floating Markdown scratchpad backed by a local notes folder. It's built for people who want a quick, always-a-hotkey-away notepad whose notes stay as plain `.md` files — one file per note, no proprietary database.
 
 Press <kbd>⌥</kbd>+<kbd>N</kbd> on macOS or <kbd>Alt</kbd>+<kbd>N</kbd> on Linux from any app and a dark, pink-on-black overlay appears on top of whatever you're doing. Type Markdown, autosave to a local file, and dismiss it with <kbd>Escape</kbd>. It runs quietly in the background and stays out of the Dock/app switcher or taskbar.
 
 <p align="center">
-  <img src="assets/screenshot.png" alt="NaNotes overlay showing a Markdown note with a TypeScript code block and an inline image preview" width="520" />
+  <img src="assets/screenshot.png" alt="nanotes overlay showing a Markdown note with a TypeScript code block and an inline image preview" width="520" />
 </p>
 
 ## Features
@@ -22,7 +22,7 @@ Press <kbd>⌥</kbd>+<kbd>N</kbd> on macOS or <kbd>Alt</kbd>+<kbd>N</kbd> on Lin
 - **Task lists** — type `[]` (or `- [ ]`) to get a clickable checkbox; toggling it writes the state back to the file.
 - **Fuzzy search** — <kbd>⌘</kbd>+<kbd>P</kbd> on macOS or <kbd>Ctrl</kbd>+<kbd>P</kbd> on Linux searches note titles and contents and shows the top matches; pin notes to keep them on top or delete them (to the Trash) right from the list.
 - **Auto-naming** — a note's filename is derived from its first line and renamed automatically when that line changes.
-- **Launch at login** — opt in from settings (<kbd>⌘</kbd>+<kbd>O</kbd> on macOS, <kbd>Ctrl</kbd>+<kbd>O</kbd> on Linux) to keep NaNotes running in the background.
+- **Launch at login** — opt in from settings (<kbd>⌘</kbd>+<kbd>O</kbd> on macOS, <kbd>Ctrl</kbd>+<kbd>O</kbd> on Linux) to keep nanotes running in the background.
 
 ## Requirements
 
@@ -101,7 +101,7 @@ The app is written to `desktop/dist/` (`mac*/NaNotes.app` on macOS; copy it into
 | <kbd>⌘</kbd>+<kbd>Q</kbd> | <kbd>Ctrl</kbd>+<kbd>Q</kbd> | Hide the overlay |
 | <kbd>Escape</kbd> | <kbd>Escape</kbd> | Close search/settings, or hide the overlay |
 
-On first launch NaNotes creates its notes folder at `~/.nanotes`. Change the location any time from settings; the folder is created if it doesn't exist.
+On first launch nanotes creates its notes folder at `~/.nanotes`. Change the location any time from settings; the folder is created if it doesn't exist.
 
 ## Sync & MCP
 
@@ -109,7 +109,7 @@ Run a self-hosted Bun + SQLite sync server with passkey authentication to sync n
 
 ## How notes are stored
 
-The notes folder is the single source of truth. NaNotes reads and writes ordinary `.md` files, one per note. The first line of a note is its title, and saving renames the file when that first line changes. Search is computed from the files on disk at query time, so notes you edit in other apps show up too. Deleting a note from the search list moves the file to the system Trash.
+The notes folder is the single source of truth. nanotes reads and writes ordinary `.md` files, one per note. The first line of a note is its title, and saving renames the file when that first line changes. Search is computed from the files on disk at query time, so notes you edit in other apps show up too. Deleting a note from the search list moves the file to the system Trash.
 
 ## Development
 
@@ -133,7 +133,7 @@ bun run test:editor                      # ghost-text/editing regressions
 
 See [docs/architecture.md](docs/architecture.md). In short: the Electron shell in `desktop/` owns platform behavior (window, global hotkey, file I/O, updates), while the React app owns the portable editor, autosave, and settings. Android (`android/`) is a small Kotlin WebView around the sync server's web app.
 
-NaNotes is macOS-first today. Linux is a possible future shell target — see the architecture doc for the roadmap.
+nanotes is macOS-first today. Linux is a possible future shell target — see the architecture doc for the roadmap.
 
 ## License
 
