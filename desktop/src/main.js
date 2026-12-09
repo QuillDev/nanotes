@@ -51,7 +51,7 @@ function createWindow() {
     y: frame?.y,
     minWidth: 380,
     minHeight: 480,
-    title: "NaNotes",
+    title: "nanotes",
     show: false,
     alwaysOnTop: true,
     skipTaskbar: true,
