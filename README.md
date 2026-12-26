@@ -4,64 +4,37 @@
 
 <h1 align="center">nanotes</h1>
 
-nanotes is a nako-styled floating Markdown scratchpad backed by a local notes folder. It's built for people who want a quick, always-a-hotkey-away notepad whose notes stay as plain `.md` files — one file per note, no proprietary database.
-
-Press <kbd>⌥</kbd>+<kbd>N</kbd> on macOS or <kbd>Alt</kbd>+<kbd>N</kbd> on Linux from any app and a dark, pink-on-black overlay appears on top of whatever you're doing. Type Markdown, autosave to a local file, and dismiss it with <kbd>Escape</kbd>. It runs quietly in the background and stays out of the Dock/app switcher or taskbar.
+A floating Markdown scratchpad backed by plain `.md` files in a folder you own. Press <kbd>⌥</kbd>+<kbd>N</kbd> on macOS or <kbd>Alt</kbd>+<kbd>N</kbd> on Windows and Linux from any app to jot something down, and hit <kbd>Escape</kbd> to send it away. No proprietary database, no cloud lock-in, and out of your Dock or taskbar until you call it.
 
 <p align="center">
   <img src="assets/screenshot.png" alt="nanotes overlay showing a Markdown note with a TypeScript code block and an inline image preview" width="520" />
 </p>
 
-## Features
+## Why nanotes
 
-- **Global hotkey overlay** — <kbd>⌥</kbd>+<kbd>N</kbd> on macOS or <kbd>Alt</kbd>+<kbd>N</kbd> on Linux toggles a floating, always-on-top window over any app. Rebind it to any combo from settings.
-- **Plain Markdown files** — every note is a normal `.md` file in a folder you choose. Edit them with any other tool too.
-- **Live Markdown editing** — a single-pane CodeMirror editor styles Markdown inline as you type: headings, bold/italic, links, and bullets render in place.
-- **Syntax-highlighted code blocks** — fenced ``` blocks render as a card with a language chip; click it to pick from any of CodeMirror's bundled languages.
-- **Inline image previews** — `![](path)` (or a plain link to an image file) renders the image below the line. Local paths, `~/`, and URLs all work, with path autocompletion as you type the target.
-- **Task lists** — type `[]` (or `- [ ]`) to get a clickable checkbox; toggling it writes the state back to the file.
-- **Fuzzy search** — <kbd>⌘</kbd>+<kbd>P</kbd> on macOS or <kbd>Ctrl</kbd>+<kbd>P</kbd> on Linux searches note titles and contents and shows the top matches; pin notes to keep them on top or delete them (to the Trash) right from the list.
-- **Auto-naming** — a note's filename is derived from its first line and renamed automatically when that line changes.
-- **Launch at login** — opt in from settings (<kbd>⌘</kbd>+<kbd>O</kbd> on macOS, <kbd>Ctrl</kbd>+<kbd>O</kbd> on Linux) to keep nanotes running in the background.
-
-## Requirements
-
-- macOS (Apple Silicon or Intel)
-- Windows 10 or 11 (x64)
-- Linux (x86_64) with a desktop session
-- Android 7.0+
+- **One hotkey from anywhere.** Pops up over whatever you're doing and vanishes when you're done.
+- **Just plain Markdown files.** One `.md` file per note in any folder you choose, auto-named from the first line and editable in any other tool.
+- **Rich editing without the bloat.** Inline Markdown styling, syntax-highlighted code cards, clickable task checkboxes, and inline image previews.
+- **Instant search.** Hit <kbd>⌘</kbd>+<kbd>P</kbd> (or <kbd>Ctrl</kbd>+<kbd>P</kbd>) to search titles and contents or pin notes to the top.
+- **Optional self-hosted sync & MCP.** Run the sync server to share notes with Android and expose them to AI agents like [Nako](https://github.com/QuillDev/nako). See [docs/SYNC.md](docs/SYNC.md).
 
 ## Install
 
-### macOS (Homebrew)
+### macOS
 
 ```bash
 brew install quilldev/tap/nanotes
 ```
 
-Release builds ship as a prebuilt Homebrew cask that installs `NaNotes.app` directly into `/Applications` and clears macOS quarantine on install (since the app is ad-hoc signed without an Apple Developer certificate). To update later:
-
-```bash
-brew upgrade nanotes
-```
-
 ### Windows
-
-Install with WinGet (built into Windows 10 and 11):
-
-```powershell
-winget install QuillDev.nanotes
-```
-
-Or run the PowerShell one-liner to install the latest GitHub Release directly:
 
 ```powershell
 irm https://raw.githubusercontent.com/QuillDev/nanotes/main/install.ps1 | iex
 ```
 
-### Linux
+Or with WinGet: `winget install QuillDev.nanotes`
 
-Run the curl one-liner to install the latest GitHub Release into `~/.local/bin`:
+### Linux
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/QuillDev/nanotes/main/install.sh | sh
@@ -69,72 +42,12 @@ curl -fsSL https://raw.githubusercontent.com/QuillDev/nanotes/main/install.sh | 
 
 ### Android
 
-On your phone, download and open the latest APK (allow installs from your browser when Android asks):
+Download the latest self-updating APK and point it at your sync server:
 
 https://github.com/QuillDev/nanotes/releases/latest/download/nanotes.apk
 
-The app is the web app of your own sync server (see [docs/SYNC.md](docs/SYNC.md)): on first launch it asks for the server's address, then you sign in as you would in a browser. It updates itself from GitHub releases (Devices → Check for updates).
+## More
 
-### Build from source
-
-If you'd rather build it yourself:
-
-```bash
-git clone https://github.com/QuillDev/nanotes.git
-cd nanotes
-bun install
-bun install --cwd desktop
-bun run build
-cd desktop && ./node_modules/.bin/electron-builder --dir
-```
-
-The app is written to `desktop/dist/` (`mac*/NaNotes.app` on macOS; copy it into `/Applications`).
-
-## Usage
-
-| macOS shortcut | Linux / Windows shortcut | Action |
-| --- | --- | --- |
-| <kbd>⌥</kbd>+<kbd>N</kbd> | <kbd>Alt</kbd>+<kbd>N</kbd> | Show / hide the overlay (works from any app; rebindable in settings) |
-| <kbd>⌘</kbd>+<kbd>P</kbd> | <kbd>Ctrl</kbd>+<kbd>P</kbd> | Fuzzy-search notes |
-| <kbd>⌘</kbd>+<kbd>N</kbd> | <kbd>Ctrl</kbd>+<kbd>N</kbd> | New note while the overlay is focused |
-| <kbd>⌘</kbd>+<kbd>O</kbd> | <kbd>Ctrl</kbd>+<kbd>O</kbd> | Open settings |
-| <kbd>⌘</kbd>+<kbd>Q</kbd> | <kbd>Ctrl</kbd>+<kbd>Q</kbd> | Hide the overlay |
-| <kbd>Escape</kbd> | <kbd>Escape</kbd> | Close search/settings, or hide the overlay |
-
-On first launch nanotes creates its notes folder at `~/.nanotes`. Change the location any time from settings; the folder is created if it doesn't exist.
-
-## Sync & MCP
-
-Run a self-hosted Bun + SQLite sync server with passkey authentication to sync notes across machines and expose a `/mcp` endpoint for AI agents. See [docs/SYNC.md](docs/SYNC.md).
-
-## How notes are stored
-
-The notes folder is the single source of truth. nanotes reads and writes ordinary `.md` files, one per note. The first line of a note is its title, and saving renames the file when that first line changes. Search is computed from the files on disk at query time, so notes you edit in other apps show up too. Deleting a note from the search list moves the file to the system Trash.
-
-## Development
-
-```bash
-bun install
-bun install --cwd desktop
-bun run dev      # build the UI and run the desktop app
-```
-
-For hot reload, run `bun run dev:web` and start the desktop app with `NANOTES_DEV_URL=http://127.0.0.1:5174 bun run --cwd desktop start`.
-
-Verify a change before committing:
-
-```bash
-bun run check                           # typecheck, lint, doctor, tests (incl. desktop) and builds
-bunx playwright install chromium webkit  # browser-test prerequisites
-bun run test:editor                      # ghost-text/editing regressions
-```
-
-## Architecture
-
-See [docs/architecture.md](docs/architecture.md). In short: the Electron shell in `desktop/` owns platform behavior (window, global hotkey, file I/O, updates), while the React app owns the portable editor, autosave, and settings. Android (`android/`) is a small Kotlin WebView around the sync server's web app.
-
-nanotes is macOS-first today. Linux is a possible future shell target — see the architecture doc for the roadmap.
-
-## License
-
-[MIT](LICENSE)
+- [Sync & MCP guide](docs/SYNC.md)
+- [Architecture & development](docs/architecture.md)
+- [MIT License](LICENSE)
