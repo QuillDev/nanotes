@@ -10,3 +10,11 @@ int64_t nanotes_macos_resources(uint8_t *out, size_t room) {
         return bytes.length;
     }
 }
+
+int32_t nanotes_macos_is_arm(void) {
+#if defined(__arm64__)
+    return 1;
+#else
+    return 0;
+#endif
+}

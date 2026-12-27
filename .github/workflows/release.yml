@@ -30,12 +30,12 @@ jobs:
           test "v$(jq -r .version package.json)" = "$RELEASE_TAG"
           gh release download "$RELEASE_TAG" -D release-assets
 
-      - name: Sign the desktop updates
+      - name: Sign the updates
         env:
           NANOTES_UPDATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
         run: |
           npm install --prefix desktop --no-save --ignore-scripts --omit=dev blakejs@1.2.1
-          node desktop/scripts/sign-update.mjs release-assets/*.app.tar.gz release-assets/*-setup.exe
+          node desktop/scripts/sign-update.mjs release-assets/*.tar.gz release-assets/*-setup.exe release-assets/nanotes.apk
 
       - name: Generate updater manifest, checksums, and publish GitHub Release
         id: release
@@ -55,6 +55,8 @@ jobs:
               "darwin-aarch64": "release-assets/*_aarch64.app.tar.gz",
               "darwin-x86_64": "release-assets/*_x64.app.tar.gz",
               "windows-x86_64": "release-assets/*-setup.exe",
+              "linux-x86_64": "release-assets/*_linux_x86_64.tar.gz",
+              "android-arm64": "release-assets/nanotes.apk",
           }
           platforms = {}
           for key, pattern in patterns.items():
@@ -120,6 +122,8 @@ jobs:
             name "NaNotes"
             desc "Floating Markdown scratchpad backed by local files"
             homepage "https://github.com/QuillDev/nanotes"
+
+            depends_on macos: ">= :sequoia"
 
             app "NaNotes.app"
 

@@ -103,6 +103,8 @@ public final class MainActivity extends ComponentActivity {
             Log.e("nanotes", said[1]);
         } else if (said[0].equals("open") && said.length == 2) {
             open(Uri.parse(said[1]));
+        } else if (said[0].equals("install") && said.length == 2) {
+            InstallResult.install(this, new File(said[1]));
         }
     }
 

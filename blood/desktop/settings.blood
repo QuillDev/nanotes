@@ -1,7 +1,7 @@
 /// The settings, over the note.
 namespace nanotes.desktop
 
-pub enum Setting { Folder(str), Accept(u64), Step(bool), Commit, Record, Pressed { key: ui.KeyIn, mods: ui.Mods }, Looks, Tint(str), Opacity(f32), Blur(f32), Login, SyncFold, Server(str), TakeServer, Device(str), TakeName, SignIn, SignOut, StopPairing, OpenPairing, SyncNow, Releases }
+pub enum Setting { Folder(str), Accept(u64), Step(bool), Commit, Record, Pressed { key: ui.KeyIn, mods: ui.Mods }, Looks, Tint(str), Opacity(f32), Blur(f32), Login, SyncFold, Server(str), TakeServer, Device(str), TakeName, SignIn, SignOut, StopPairing, OpenPairing, SyncNow, Releases, Update }
 
 pub struct Settings {
     pub is_open: bool = false
@@ -103,6 +103,7 @@ pub fn State.set(mut s: State, move what: Setting) needs { std.sys.Env, std.sys.
         .OpenPairing => if s.sync.pairing is .Some(p) { s.asks.push(.Open(p.url.clone())) },
         .SyncNow => s.sync_in(0),
         .Releases => s.asks.push(.Open("https://github.com/QuillDev/nanotes/releases/latest")),
+        .Update => match s.update { .Checking | .Loading | .Ready(_) => (), .Found(_) => { s.update = .Loading; s.update_asks.push(.Install) }, _ => { s.update = .Checking; s.update_asks.push(.Check) } },
         .Looks => s.settings.shows_looks = !s.settings.shows_looks,
         .Tint(text) => { s.settings.tint = text.clone(); if nanotes.core.is_color(text) { s.config.tint = text.clone() } },
         .Opacity(part) => s.config.opacity = std.f64.round((0.12 + part.to_f64() * 0.84) * 100.0) / 100.0,
@@ -157,6 +158,10 @@ priv fn draw_sync(s: State, mut v: ui.View<Msg>, box: ui.StyleId) {
         } else { v.button_box("in", if s.sync.is_starting { "Connecting…" } else { "Sign in" }, .Fixed(94.0), .Fixed(27.0), box, .Set(.SignIn)) }
     }
     if s.sync.trouble.len() > 0 { label(mut v, "trouble", s.sync.trouble, 12.0, BRIGHT) }
+}
+
+priv fn update_label(u: Update) -> str {
+    match u { .Idle => "Check", .Checking => "Checking…", .Latest => "Up to date", .Found(version) => "Install v$version", .Loading | .Ready(_) => "Updating…", .Failed(_) => "Retry" }
 }
 
 pub fn draw_settings(s: State, mut v: ui.View<Msg>) {
@@ -229,8 +234,11 @@ pub fn draw_settings(s: State, mut v: ui.View<Msg>) {
                     v.rect("knob", ui.Box { w: .Fixed(14.0), h: .Fixed(14.0), style: v.style(ui.Style { bg: .Some(ink(WHITE)), radius: 7.0 }) })
                 }
             }
-            rule(mut v, "r5")
-            row(mut v, "updates-row", "Updates") { mut v => v.button_box("releases", "Releases", .Fixed(80.0), .Fixed(27.0), box, .Set(.Releases)) }
         }
+        rule(mut v, "r5")
+        row(mut v, "updates-row", "Updates v${nanotes.core.VERSION}") { mut v =>
+            if s.updates { v.button_box("update", update_label(s.update), .Fixed(110.0), .Fixed(27.0), box, .Set(.Update)) } else { v.button_box("releases", "Releases", .Fixed(80.0), .Fixed(27.0), box, .Set(.Releases)) }
+        }
+        if s.update is .Failed(why) { label(mut v, "update-trouble", why, 12.0, BRIGHT) }
     }
 }
