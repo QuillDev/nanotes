@@ -5,8 +5,6 @@ pub struct Entry { pub path: str, pub title: str, pub modified: i64 }
 
 pub struct Trouble { pub why: str }
 
-priv const MOST: u64 = 10
-
 /// `~` in front of a path is `home`.
 pub fn in_home(path: str, home: str) -> str {
     if path == "~" { return home.clone() }
@@ -84,7 +82,7 @@ pub fn delete_note(root: str, note: str, for_good: bool) needs { std.sys.Fs, std
 }
 
 /// The newest notes, or the best matches for `query`.
-pub fn list_notes(root: str, query: str) -> Vec<Entry> needs { std.sys.Fs } {
+pub fn list_notes(root: str, query: str, most: u64) -> Vec<Entry> needs { std.sys.Fs } {
     let found: Vec<(f64, Entry)> = []
     for file in std.sys.Fs.list(root) ?? [] {
         if file.name.starts_with(".") || !file.name.ends_with(".md") || file.kind is .Dir { continue }
@@ -97,7 +95,7 @@ pub fn list_notes(root: str, query: str) -> Vec<Entry> needs { std.sys.Fs } {
         found.push((score, Entry { path: file.name.clone(), title, modified }))
     }
     found.sort_by { a, b => if a.0 != b.0 { if a.0 > b.0 { .Less } else { .Greater } } else { b.1.modified.cmp(a.1.modified) } }
-    [f.1.clone() for f in found[0..std.num.min(found.len(), MOST)]]
+    [f.1.clone() for f in found[0..std.num.min(found.len(), most)]]
 }
 
 pub struct Suggestion { pub value: str, pub label: str, pub is_dir: bool }

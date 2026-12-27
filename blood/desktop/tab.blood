@@ -1,0 +1,191 @@
+/// What only a browser tab has: signing in, approving other devices, and the list of them.
+namespace nanotes.desktop
+
+pub struct Device { pub id: str, pub name: str, pub used: str }
+
+pub enum TabMsg { Password(str), SignIn, Passkey, Approve, Home, Register, Rename(str), Name(str), TakeName, TokenName(str), NewToken, SetupLink, Copy, Edited(str), SaveEdit, StopEdit, Revoke(str), SignOut }
+
+/// The page's script keeps the first part and sends it whole on every change.
+pub struct Tab {
+    pub is_on: bool = false
+    pub is_loaded: bool = false
+    pub is_in: bool = false
+    pub has_passkey: bool = false
+    pub takes_passkeys: bool = false
+    pub has_password: bool = false
+    /// A code to approve, or a link's token to add a passkey with.
+    pub code: str = ""
+    pub setup: str = ""
+    pub message: str = ""
+    pub trouble: str = ""
+    /// A new token or link, to copy.
+    pub token: str = ""
+    pub devices: Vec<Device> = []
+    pub password: str = ""
+    pub token_name: str = ""
+    pub editing: str = ""
+    pub edited: str = ""
+    /// The note to show once the notes are here, and whether that is done.
+    pub note: str = ""
+    pub has_opened: bool = false
+    /// Work for the page's script: what to do and with what.
+    pub asks: Vec<(str, str)> = []
+}
+
+/// Whether something other than notes is on show.
+pub fn Tab.is_door(t: Tab) -> bool { t.is_on && (!t.is_in || t.code.len() > 0 || t.setup.len() > 0) }
+
+priv fn bool_of(c: std.json.Cursor, key: str) -> bool { ((try c.opt_bool(key)).ok() ?? .None) ?? false }
+
+pub fn State.hear_tab(mut s: State, json: str) {
+    let c = std.json.Cursor.new(json)
+    let was_door = s.tab.is_door()
+    s.tab.is_loaded = true
+    s.tab.is_in = bool_of(c, "signedIn")
+    s.tab.has_passkey = bool_of(c, "passkey")
+    s.tab.takes_passkeys = bool_of(c, "passkeyConfigured")
+    s.tab.has_password = bool_of(c, "password")
+    s.tab.code = text_of(c, "code")
+    s.tab.setup = text_of(c, "setup")
+    s.tab.message = text_of(c, "message")
+    s.tab.trouble = text_of(c, "error")
+    s.tab.token = text_of(c, "token")
+    s.tab.devices = []
+    if ((try c.opt_field("devices")).ok() ?? .None) is .Some(list) {
+        let at = list
+        while ((try at.next_elem()).ok() ?? .None) is .Some(d) { s.tab.devices.push(Device { id: text_of(d, "id"), name: text_of(d, "name"), used: text_of(d, "used") }) }
+    }
+    if s.tab.is_in { s.tab.password = "" }
+    // The browser keeps the real login to itself. This only says there is one.
+    s.config.sync_token = if s.tab.is_in { "browser" } else { "" }
+    if was_door && !s.tab.is_door() { s.refocus = true }
+}
+
+/// The notes that match, by when the server last saw them change. Files in memory have no dates.
+pub fn State.newest(s: State, query: str) -> Vec<Entry> needs { std.sys.Fs } {
+    let all = list_notes(s.root, query, 1000)
+    for e in mut all {
+        // One the server doesn't have yet was just made.
+        e.modified = 9_000_000_000_000_000
+        if s.sync.ledger.id_of(e.path) is .Some(id) && s.sync.ledger.notes.lookup(id) is .Some(n) { e.modified = n.rev.to_i64() }
+    }
+    all.sort_by { a, b => b.modified.cmp(a.modified) }
+    all
+}
+
+/// Shows the note from last time, or the newest, once the notes are here.
+pub fn State.open_first(mut s: State) -> bool needs { std.sys.Fs } {
+    if s.tab.has_opened || s.sync.ledger.server.len() == 0 || !(s.sync.step is .Rest) || s.sync.trouble.len() > 0 { return false }
+    s.tab.has_opened = true
+    if s.note.len() > 0 || s.pad.text.len() > 0 { return false }
+    let all = s.newest("")
+    let want = s.tab.note.clone()
+    if want.len() == 0 || !(std.sys.Fs.exists(std.path.join(s.root, want)) ?? false) { if all.len() == 0 { return false }; want = all[0].path.clone() }
+    if (try read_note(s.root, want)).ok() is .Some(text) { s.open(want, text) }
+    true
+}
+
+priv fn ask_page(mut s: State, what: str, value: str) { s.tab.asks.push((what.clone(), value.clone())) }
+
+pub fn State.tab_does(mut s: State, move what: TabMsg) {
+    match move what {
+        .Password(text) => s.tab.password = text.clone(),
+        .SignIn => { let p = s.tab.password.clone(); ask_page(mut s, "password", p) },
+        .Passkey => ask_page(mut s, "passkey", ""),
+        .Approve => { let c = s.tab.code.clone(); ask_page(mut s, "approve", c) },
+        .Home => ask_page(mut s, "home", ""),
+        .Register => { let t = s.tab.setup.clone(); ask_page(mut s, "register", t) },
+        .Name(text) => s.settings.device = text.clone(),
+        .TakeName => s.take_name(),
+        .TokenName(text) => s.tab.token_name = text.clone(),
+        .NewToken => if s.tab.token_name.trim().len() > 0 { let n = std.mem.replace(mut s.tab.token_name, ""); ask_page(mut s, "create", n.trim()) },
+        .Copy => { let t = s.tab.token.clone(); ask_page(mut s, "copy", t) },
+        .SetupLink => ask_page(mut s, "setup-link", ""),
+        .Rename(id) => for d in s.tab.devices { if d.id == id { s.tab.editing = id.clone(); s.tab.edited = d.name.clone() } },
+        .Edited(text) => s.tab.edited = text.clone(),
+        .SaveEdit => if s.tab.edited.trim().len() > 0 { let id = std.mem.replace(mut s.tab.editing, ""); let name = s.tab.edited.trim().clone(); ask_page(mut s, "rename", "$id\n$name") },
+        .StopEdit => s.tab.editing = "",
+        .Revoke(id) => ask_page(mut s, "revoke", id),
+        .SignOut => ask_page(mut s, "sign-out", ""),
+    }
+}
+
+priv fn button(mut v: ui.View<Msg>, key: str, name: str, w: f32, box: ui.StyleId, move msg: TabMsg) { v.button_box(key, name, .Fixed(w), .Fixed(27.0), box, .Tab(move msg)) }
+
+priv fn say(s: State, mut v: ui.View<Msg>) {
+    if s.tab.message.len() > 0 { label(mut v, "message", s.tab.message, 12.0, TEXT) }
+    if s.tab.trouble.len() > 0 { label(mut v, "trouble", s.tab.trouble, 12.0, BRIGHT) }
+}
+
+priv fn draw_door(s: State, mut v: ui.View<Msg>) {
+    let w = std.num.min(s.w - 40.0, 400.0)
+    v.col("door", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ink(0x09090b)) }), pad: ui.Insets { left: (s.w - w) / 2.0, top: 64.0, right: (s.w - w) / 2.0, bottom: 0.0 }, gap: 14.0 }) { mut v =>
+        label(mut v, "brand", "nanotes", 22.0, WHITE, SANS_BOLD)
+        if !s.tab.is_loaded { label(mut v, "wait", "Loading…", 13.0, MUTED); return }
+        let box = well(mut v)
+        let t = s.tab.clone()
+        if t.setup.len() > 0 {
+            label(mut v, "why", "Register a passkey for this server.", 13.0, MUTED)
+            button(mut v, "register", "Add passkey", 120.0, box, .Register)
+        } else if !t.is_in {
+            label(mut v, "why", if t.code.len() > 0 { "Sign in to approve device ${t.code}." } else { "Sign in to edit and sync your notes." }, 13.0, MUTED)
+            if t.has_passkey { button(mut v, "passkey", "Sign in with passkey", 170.0, box, .Passkey) }
+            if t.has_password {
+                v.field("password", "Password", t.password, ui.FieldSpec { h: .Fixed(27.0), style: box, secret: true }, { move text => Msg.Tab(.Password(move text)) })
+                v.on_key(.Enter, ui.Mods {}, .Tab(.SignIn))
+                button(mut v, "sign-in", "Sign in with password", 170.0, box, .SignIn)
+            }
+            if !t.has_passkey && !t.has_password { label(mut v, "none", "No passkey yet. Run the setup-link command on the server.", 13.0, MUTED) }
+        } else {
+            label(mut v, "why", "Approve sync for this device:", 13.0, MUTED)
+            label(mut v, "code", t.code, 24.0, WHITE, SANS_BOLD)
+            v.row("choice", ui.Box { h: .Fixed(30.0), gap: 8.0 }) { mut v =>
+                button(mut v, "approve", "Approve device", 130.0, box, .Approve)
+                button(mut v, "cancel", "Cancel", 80.0, box, .Home)
+            }
+        }
+        say(s, mut v)
+    }
+}
+
+/// The settings a browser has in place of the sync ones.
+priv fn draw_devices(s: State, mut v: ui.View<Msg>, box: ui.StyleId) {
+    row(mut v, "sync-head", if s.sync.is_linked { "Sync (live)" } else { "Sync (offline)" }) { mut v => button(mut v, "out", "Sign out", 76.0, box, .SignOut) }
+    if s.sync.trouble.len() > 0 { label(mut v, "sync-trouble", s.sync.trouble, 12.0, BRIGHT) }
+    say(s, mut v)
+    label(mut v, "name-name", "THIS BROWSER", 10.0, MUTED, SANS_BOLD)
+    v.field("device", "This browser", s.settings.device, ui.FieldSpec { h: .Fixed(27.0), style: box }, { move text => Msg.Tab(.Name(move text)) })
+    v.on_key(.Enter, ui.Mods {}, .Tab(.TakeName))
+    rule(mut v, "r4")
+    label(mut v, "token-name", "NEW SYNC TOKEN", 10.0, MUTED, SANS_BOLD)
+    v.row("token-row", ui.Box { h: .Fixed(27.0), gap: 6.0 }) { mut v =>
+        v.field("token", "Token name", s.tab.token_name, ui.FieldSpec { h: .Fixed(27.0), style: box }, { move text => Msg.Tab(.TokenName(move text)) })
+        v.on_key(.Enter, ui.Mods {}, .Tab(.NewToken))
+        button(mut v, "create", "Create", 70.0, box, .NewToken)
+    }
+    if s.tab.token.len() > 0 {
+        v.row("secret-row", ui.Box { h: .Fixed(27.0), align: .Center, gap: 6.0 }) { mut v =>
+            v.col("secret", ui.Box { h: .Fill, justify: .Center }) { mut v => label(mut v, "text", s.tab.token, 12.0, TEXT) }
+            button(mut v, "copy", "Copy", 56.0, box, .Copy)
+        }
+    }
+    if s.tab.takes_passkeys { button(mut v, "setup", "Add passkey", 110.0, box, .SetupLink) }
+    rule(mut v, "r5")
+    label(mut v, "devices-name", "DEVICES", 10.0, MUTED, SANS_BOLD)
+    if s.tab.devices.len() == 0 { label(mut v, "no-devices", "No devices connected yet.", 12.0, MUTED) }
+    for i in 0..s.tab.devices.len() {
+        let d = s.tab.devices[i].clone()
+        v.row_ix(i, ui.Box { h: .Fixed(38.0), align: .Center, gap: 6.0 }) { mut v =>
+            if s.tab.editing == d.id {
+                v.field("edit", "Device name", s.tab.edited, ui.FieldSpec { h: .Fixed(27.0), style: box }, { move text => Msg.Tab(.Edited(move text)) })
+                v.on_key(.Enter, ui.Mods {}, .Tab(.SaveEdit))
+                button(mut v, "save", "Save", 56.0, box, .SaveEdit)
+                button(mut v, "stop", "Cancel", 64.0, box, .StopEdit)
+            } else {
+                v.col("about", ui.Box { h: .Fill, justify: .Center }) { mut v => label(mut v, "name", d.name, 13.0, TEXT); label(mut v, "used", d.used, 11.0, MUTED) }
+                button(mut v, "rename", "Rename", 76.0, box, .Rename(d.id.clone()))
+                button(mut v, "revoke", "Revoke", 66.0, box, .Revoke(d.id.clone()))
+            }
+        }
+    }
+}

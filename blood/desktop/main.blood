@@ -54,8 +54,8 @@ priv fn run(line: Line, asks: std.sync.Channel<Ask>, news: std.sync.Channel<Load
     let first_spot: Option<ui.app.Point> = if place is .Some(f) { .Some(ui.app.Point { x: f.x.to_f32(), y: f.y.to_f32() }) } else { .None }
     let looked_at: u64 = 0
     let was_visible = false
-    let had_keys = false
     loop {
+        s.now = std.perf.now_ns()
         let going = r.next(mut s,
             { s, mut sh =>
                 sh.window_with(ui.app.MAIN, "nanotes", ui.app.WindowSpec { kind: .FloatingPanel { size: first_size, origin: first_spot, min: .Some(ui.app.Size { w: 380.0, h: 480.0 }), focus: .Activating, visible: s.visible } })
@@ -63,6 +63,7 @@ priv fn run(line: Line, asks: std.sync.Channel<Ask>, news: std.sync.Channel<Load
             },
             { _id, s, mut v => draw(s, mut v) },
             { _id, mut s, move msg, mut _c => update(mut s, move msg) })
+        s.now = std.perf.now_ns()
         if !going { s.save(); let _ = s.sync_turn([]); return 0 }
         if !r.is_open(ui.app.MAIN) { return 2 }
         if !is_ready {
@@ -87,15 +88,14 @@ priv fn run(line: Line, asks: std.sync.Channel<Ask>, news: std.sync.Channel<Load
         let shown = s.visible
         s.come_forward()
         if s.visible != shown { r.wake_now() }
-        if (s.visible && !was_visible) || std.mem.replace(mut s.refocus, false) { let _ = r.send(mut s, ui.app.MAIN, .Tick) { mut s, move _m, mut c => if !s.settings.is_open { c.focus(if s.is_searching { search_id() } else if s.menu.kind is .Languages { .. } { menu_id() } else { note_id() }) } } }
+        if (s.visible && !was_visible) || std.mem.replace(mut s.refocus, false) { s.put_focus(mut r) }
         was_visible = s.visible
         let changed = false
         if r.find_slot(ui.app.MAIN) is .Some(slot) {
             if move r.take_slot(slot) is .Some(lw) {
                 defer r.restore_slot(slot, move lw)
                 let size = lw.session.scene.vp()
-                if size.w > 0.0 && size.h > 0.0 && (size.w != s.w || size.h != s.h) { s.w = size.w; s.h = size.h; s.room = 0.0 }
-                let now = std.perf.now_ns()
+                let now = s.now
                 if s.visible && was_visible && now - looked_at > 500_000_000 {
                     looked_at = now
                     let here = place_of(s, lw.sh)
@@ -104,16 +104,11 @@ priv fn run(line: Line, asks: std.sync.Channel<Ask>, news: std.sync.Channel<Load
                         let _ = try std.sys.Fs.write_atomic(std.path.join(config_folder(), "window-frame.json"), std.bytes.of_str(nanotes.core.write_frame(f)))
                     }
                 }
-                for act in std.mem.replace(mut s.acts, []) { lw.sh.act(act) }
                 if s.visible && std.mem.replace(mut s.raise, .None) is .Some(token) { lw.sh.raise(token) }
                 while news.try_recv() is .Ok(p) { s.take_picture(mut lw.sh, p) }
-                changed = s.turn(mut lw.sh)
-                // A phone shows its keyboard only for a place that takes text.
-                let types = s.is_focused && !s.settings.is_open && !s.is_searching
-                if s.is_phone && types != had_keys { had_keys = types; if types { let _ = lw.sh.set_ime_cursor(ui.ImeCursor.at(s.caret, 0, 0)) } else if s.settings.is_open { let _ = lw.sh.set_ime_cursor(ui.ImeCursor.inactive()) } }
                 let said: Vec<News> = []
                 let _ = heard.drain(mut said)
-                if s.sync_turn(said) { changed = true; let _ = s.turn(mut lw.sh); s.place_marks(lw.sh) }
+                changed = s.work(mut lw.sh, size, said)
                 for q in std.mem.replace(mut s.sync.requests, []) { let _ = requests.send(q.clone()) }
                 for o in std.mem.replace(mut s.sync.orders, []) { let _ = orders.send(o.clone()) }
                 if changed { s.drop_pictures(mut lw.sh) }
@@ -123,7 +118,7 @@ priv fn run(line: Line, asks: std.sync.Channel<Ask>, news: std.sync.Channel<Load
             if Phone.here() && ask is .Open(target) { Phone.tell("open", target); continue }
             let _ = asks.send(ask.clone())
         }
-        if s.pad.text != s.saved && std.perf.now_ns() - s.changed_at > SAVE_NS { s.pad.pause(); s.save(); s.changed_at = std.perf.now_ns(); changed = true }
+        if s.save_soon() { changed = true }
         if s.note.len() > 0 { s.config.note_path = s.note.clone() }
         let now = nanotes.core.write_config(s.config)
         if now != kept {
@@ -134,6 +129,32 @@ priv fn run(line: Line, asks: std.sync.Channel<Ask>, news: std.sync.Channel<Load
         }
         if changed { r.invalidate_all() }
     }
+}
+
+/// Gives the keyboard to the note, or to whatever is over it.
+pub fn State.put_focus(mut s: State, mut r: ui.app.Runner<ui.app.Main, Msg>) needs { ui.WindowHost } {
+    let _ = r.send(mut s, ui.app.MAIN, .Tick) { mut s, move _m, mut c => if !s.settings.is_open { c.focus(if s.is_searching { search_id() } else if s.menu.kind is .Languages { .. } { menu_id() } else { note_id() }) } }
+}
+
+/// Fits the note to the window, applies what was typed and syncs. Returns whether to draw again.
+pub fn State.work(mut s: State, mut sh: ui.Window, size: ui.Size, said: Vec<News>) -> bool needs { ui.WindowHost, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random } {
+    if size.w > 0.0 && size.h > 0.0 && (size.w != s.w || size.h != s.h) { s.w = size.w; s.h = size.h; s.room = 0.0 }
+    for act in std.mem.replace(mut s.acts, []) { sh.act(act) }
+    let changed = s.turn(mut sh)
+    // A phone shows its keyboard only for a place that takes text.
+    let types = s.is_focused && !s.settings.is_open && !s.is_searching
+    if (s.is_phone || s.tab.is_on) && types != s.has_keys { s.has_keys = types; if types { let _ = sh.set_ime_cursor(ui.ImeCursor.at(s.caret, 0, 0)) } else if s.settings.is_open { let _ = sh.set_ime_cursor(ui.ImeCursor.inactive()) } }
+    if s.sync_turn(said) { changed = true; let _ = s.turn(mut sh); s.place_marks(sh) }
+    changed
+}
+
+/// Saves once typing has stopped for a moment. Returns whether it did.
+pub fn State.save_soon(mut s: State) -> bool needs { std.sys.Fs } {
+    if s.pad.text == s.saved || s.now - s.changed_at <= SAVE_NS { return false }
+    s.pad.pause()
+    s.save()
+    s.changed_at = s.now
+    true
 }
 
 /// Runs the window beside the threads that read pictures and open links.

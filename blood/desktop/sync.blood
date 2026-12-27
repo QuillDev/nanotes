@@ -53,14 +53,14 @@ priv const SHARED: str = ".nanotes-yjs"
 
 priv fn no_live() -> nanotes.core.Live { nanotes.core.Live.new("", 1, "", .None, "") }
 
-pub fn State.default_name(s: State) -> str { if s.is_phone { "Android" } else if std.os.target() is .MacOs { "macOS" } else if std.os.target() is .Windows { "Windows" } else { "Linux" } }
+pub fn State.default_name(s: State) -> str { if s.tab.is_on { "Web" } else if s.is_phone { "Android" } else if std.os.target() is .MacOs { "macOS" } else if std.os.target() is .Windows { "Windows" } else { "Linux" } }
 
 priv fn State.peer_name(s: State) -> str { if s.config.device_name.trim().len() > 0 { s.config.device_name.trim().clone() } else { s.default_name() } }
 
 pub fn State.syncs(s: State) -> bool { s.config.sync_token.trim().len() > 0 && nanotes.core.server_url(s.config.sync_url) is .Some(_) }
 
 /// Syncs after `wait` nanoseconds, or sooner if already due.
-pub fn State.sync_in(mut s: State, wait: u64) { let at = std.perf.now_ns() + wait; s.sync.due = .Some(if s.sync.due is .Some(d) { std.num.min(d, at) } else { at }) }
+pub fn State.sync_in(mut s: State, wait: u64) { let at = s.now + wait; s.sync.due = .Some(if s.sync.due is .Some(d) { std.num.min(d, at) } else { at }) }
 
 priv fn State.ask(mut s: State, errand: Errand, path: str, body: str = "") {
     let .Some(server) = nanotes.core.server_url(s.config.sync_url) else { return }
@@ -154,7 +154,7 @@ priv fn State.held(s: State, id: str) -> nanotes.core.Held needs { std.sys.Fs } 
     if s.sync.dropped.contains(id) { return .Dropped }
     if s.open_id() != .Some(id.clone()) { return .No }
     if s.sync.live.note == id && s.sync.live.is_joined { return .Live }
-    if std.perf.now_ns() - s.sync.apart_from > PATIENCE_NS { return .No }
+    if s.now - s.sync.apart_from > PATIENCE_NS { return .No }
     if s.sync.live.note == id || s.agreed(id) is .Some(_) || (std.sys.Fs.exists(s.shared_path(id)) ?? false) { .Apart } else { .No }
 }
 
@@ -199,7 +199,7 @@ priv fn State.take_text(mut s: State, text: str) {
     if text == s.pad.text { return }
     s.pad.follow(text)
     s.menu = Menu {}
-    s.changed_at = std.perf.now_ns()
+    s.changed_at = s.now
 }
 
 priv fn State.go_live(mut s: State, id: str) needs { std.sys.Fs, std.sys.Random } {
@@ -223,7 +223,7 @@ priv fn State.go_live(mut s: State, id: str) needs { std.sys.Fs, std.sys.Random 
 }
 
 priv fn State.hear(mut s: State, text: str) {
-    let now = std.perf.now_ns()
+    let now = s.now
     let on = s.sync.live.note.clone()
     match nanotes.core.read_word(text) {
         .Welcome { name } => {
@@ -306,7 +306,7 @@ priv fn State.carry_out(mut s: State, p: nanotes.core.Plan, r: nanotes.core.Remo
     let is_open = s.note.len() > 0 && (s.note == was || s.note == entry.path)
     if p.trash is .Some(path) {
         // Without a trash to go to, it stays and is tried again.
-        if (try delete_note(s.root, path, s.is_phone)).is_err() { return false }
+        if (try delete_note(s.root, path, s.deletes_for_good())).is_err() { return false }
         if s.note == path { s.sync.live = no_live(); s.sync.marks = []; s.open("", "") }
     }
     if p.remove is .Some(path) { if (try std.sys.Fs.rename(std.path.join(s.root, path), std.path.join(s.root, entry.path))).is_err() { return false } }
@@ -361,6 +361,14 @@ priv fn new_ids(n: u64) -> Option<Vec<str>> needs { std.sys.Random } {
         out.push("${h[0..8]}-${h[8..12]}-${h[12..16]}-${h[16..20]}-${h[20..32]}")
     }
     .Some(out)
+}
+
+/// Whether anything here isn't known to be on the server.
+pub fn State.has_unsent(s: State) -> bool needs { std.sys.Fs } {
+    if s.pad.text != s.saved { return true }
+    let files = s.all_notes() ?? return true
+    let ids = ["new" for _ in 0..files.len()]
+    s.sync.ledger.ops(files, s.config.pinned, [], ids).len() > 0
 }
 
 priv fn State.push(mut s: State) needs { std.sys.Fs, std.sys.Random } {
@@ -428,7 +436,8 @@ pub fn State.take_name(mut s: State) {
 }
 
 priv fn State.send_name(mut s: State) {
-    if s.syncs() { s.ask(.Name, "/api/device", "{\"name\":${std.json.encode(s.peer_name())}}") }
+    // A browser's name is only its own, since it signs in without a device.
+    if s.syncs() && !s.tab.is_on { s.ask(.Name, "/api/device", "{\"name\":${std.json.encode(s.peer_name())}}") }
     let name = s.peer_name()
     s.sync.live.rename(name)
 }
@@ -457,7 +466,7 @@ priv fn State.answered(mut s: State, errand: Errand, status: u64, body: str) nee
         .Pair => {
             if !s.sync.is_starting { return }
             s.sync.is_starting = false
-            let p = Pairing { code: text_of(c, "code"), url: text_of(c, "verificationUrl"), poll: text_of(c, "pollToken"), at: std.perf.now_ns() }
+            let p = Pairing { code: text_of(c, "code"), url: text_of(c, "verificationUrl"), poll: text_of(c, "pollToken"), at: s.now }
             if !ok || p.poll.len() == 0 || !nanotes.core.is_web(p.url) { s.sync.trouble = away; return }
             s.asks.push(.Open(p.url.clone()))
             s.sync.pairing = .Some(p)
@@ -475,7 +484,7 @@ priv fn State.answered(mut s: State, errand: Errand, status: u64, body: str) nee
 
 /// Follows the settings, the open note and the clock. Returns whether to draw again.
 pub fn State.sync_turn(mut s: State, news: Vec<News>) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random } {
-    let now = std.perf.now_ns()
+    let now = s.now
     if s.root.len() == 0 { return false }
     if s.sync.root != s.root { s.end_live(); s.sync.dropped = []; s.load_ledger(); s.sync.login = "" }
     let login = if s.syncs() { "${s.config.sync_url}\n${s.config.sync_token}\n${s.root}" } else { "" }
@@ -512,8 +521,6 @@ pub fn State.sync_turn(mut s: State, news: Vec<News>) -> bool needs { std.sys.Cl
             },
         }
     }
-    // Answers above may have noted a later time.
-    now = std.perf.now_ns()
     if s.sync.pairing is .Some(p) && now - p.at > 2_000_000_000 {
         let body = "{\"pollToken\":${std.json.encode(p.poll)}}"
         s.sync.pairing = .Some(Pairing { code: p.code.clone(), url: p.url.clone(), poll: p.poll.clone(), at: now })
