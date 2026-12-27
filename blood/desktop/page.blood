@@ -1,0 +1,228 @@
+/// Lays a note out in rows, and finds places in it by position.
+namespace nanotes.desktop
+
+pub const SANS: u8 = 16
+pub const SANS_MEDIUM: u8 = 17
+pub const SANS_BOLD: u8 = 18
+pub const SANS_SLANT: u8 = 19
+pub const BODY: f32 = 15.0
+priv const CODE: f32 = 13.5
+pub const CODE_PAD: f32 = 14.0
+pub const HEAD_H: f32 = 32.0
+
+pub const TEXT: u32 = 0xe8e9ee
+pub const WHITE: u32 = 0xffffff
+pub const MUTED: u32 = 0x8b90a0
+pub const FAINT: u32 = 0x555b6b
+pub const PINK: u32 = 0xdb2777
+pub const BRIGHT: u32 = 0xec4899
+
+@derive(Copy)
+priv struct Run { at: nanotes.core.Range, size: f32, face: u8, ink: u32, is_link: bool = false }
+
+/// Some text in one look, at `x` in its row.
+pub struct Piece { pub at: nanotes.core.Range, pub text: str, pub x: f32, pub w: f32, pub size: f32, pub face: u8, pub ink: u32, pub is_link: bool }
+
+pub enum RowKind { Text, Head { lang: str }, Code { last: bool }, Picture { source: str, w: f32 } }
+
+pub struct Row { pub line: u64, pub at: nanotes.core.Range, pub y: f32, pub h: f32, pub kind: RowKind = RowKind.Text, pub left: f32 = 0.0, pub pieces: Vec<Piece> = [], pub box: Option<f32> = .None, pub dot: Option<f32> = .None }
+
+pub struct Page { pub rows: Vec<Row> = [], pub height: f32 = 0.0 }
+
+priv fn tone_ink(tone: syntax.Tone) -> u32 {
+    match tone {
+        .Keyword => 0xc792ea, .StringLit | .Addition => 0xc3e88d, .Number | .Constant => 0xf78c6c, .Comment => 0x5f6675,
+        .Type | .Function => 0x82aaff, .Operator | .Punctuation => MUTED, .Deletion => 0xff5874, _ => TEXT,
+    }
+}
+
+priv fn heading_size(level: u64) -> (f32, f32) {
+    match level { 1 => (25.8, 33.0), 2 => (21.9, 29.4), 3 => (18.75, 26.3), 4 => (16.8, 24.4), 5 => (15.6, 23.4), _ => (15.0, 23.3) }
+}
+
+/// The shown stretches of a line, without its hidden marks, box or dot.
+priv fn runs_of(text: str, line: nanotes.core.Line) -> Vec<Run> {
+    let cuts: Vec<u64> = [line.at.from, line.at.to]
+    for h in line.hidden { cuts.push(h.from); cuts.push(h.to) }
+    for s in line.styled { cuts.push(s.at.from); cuts.push(s.at.to) }
+    if line.task is .Some(t) { cuts.push(t.from); cuts.push(t.to) }
+    if line.bullet is .Some(b) { cuts.push(b); cuts.push(b + 1) }
+    cuts.sort()
+    let base = Run { at: line.at, size: BODY, face: SANS, ink: TEXT }
+    if line.kind is .Heading { level } { base.size = heading_size(level).0; base.face = SANS_BOLD; base.ink = WHITE }
+    let out: Vec<Run> = []
+    for i in 1..cuts.len() {
+        let at = nanotes.core.Range { from: cuts[i - 1], to: cuts[i] }
+        if at.from == at.to || line.hidden.any({ h => at.from >= h.from && at.from < h.to }) { continue }
+        if line.task is .Some(t) && at.from >= t.from && at.from < t.to { continue }
+        if line.bullet == .Some(at.from) { continue }
+        let run = Run { at, ..base }
+        for s in line.styled {
+            if at.from < s.at.from || at.from >= s.at.to { continue }
+            match s.look { .Bold => { run.face = SANS_BOLD; run.ink = WHITE }, .Italic => if run.face == SANS { run.face = SANS_SLANT }, .Link => run.is_link = true }
+        }
+        out.push(run)
+    }
+    out
+}
+
+priv fn wide(sh: ui.Window, text: str, size: f32, face: u8) -> f32 needs { ui.WindowHost } { if text.len() == 0 { 0.0 } else { sh.measure_text(text, size, face, "") } }
+
+priv fn shown(text: str, from: u64, to: u64) -> str { text[from..to].clone().replace("\t", "    ").replace("\r", "") }
+
+/// Breaks runs between words into rows no wider than `room`, starting `first` points in.
+priv fn wrap(sh: ui.Window, text: str, runs: Vec<Run>, line: nanotes.core.Range, first: f32, room: f32) -> Vec<(nanotes.core.Range, Vec<Piece>)> needs { ui.WindowHost } {
+    let out: Vec<(nanotes.core.Range, Vec<Piece>)> = []
+    let row: Vec<Piece> = []
+    let from = line.from
+    let x = first
+    // A word can run through several looks, so its parts wait until it ends.
+    let word: Vec<Piece> = []
+    let solid: f32 = 0.0
+    let full: f32 = 0.0
+    for r in 0..runs.len() {
+        let run = runs[r]
+        let at = run.at.from
+        while at < run.at.to {
+            let end = at
+            while end < run.at.to && text.byte(end) != ' ' { end += 1 }
+            let stop = end
+            while end < run.at.to && text.byte(end) == ' ' { end += 1 }
+            let ends = end > stop || (end == run.at.to && r + 1 == runs.len())
+            let piece = shown(text, at, end)
+            let w = wide(sh, piece, run.size, run.face)
+            solid = full + wide(sh, shown(text, at, stop), run.size, run.face)
+            word.push(Piece { at: nanotes.core.Range { from: at, to: end }, text: piece, x: full, w, size: run.size, face: run.face, ink: run.ink, is_link: run.is_link })
+            full += w
+            at = end
+            if !ends { continue }
+            if x + solid > room && row.len() > 0 {
+                out.push((nanotes.core.Range { from, to: word[0].at.from }, std.mem.replace(mut row, [])))
+                from = word[0].at.from
+                x = first
+            }
+            for p in std.mem.replace(mut word, []) {
+                if x + p.x + p.w <= room || p.text.trim_end().len() < 2 || solid <= room - first { row.push(Piece { x: x + p.x, ..p.clone() }); continue }
+                // A word longer than a row breaks anywhere.
+                let k = p.at.from
+                let left = x + p.x
+                while k < p.at.to {
+                    let n = std.text.next_grapheme(text, k)
+                    while n < p.at.to { let more = std.text.next_grapheme(text, n); if left + wide(sh, shown(text, k, more), p.size, p.face) > room { break }; n = more }
+                    let part = shown(text, k, n)
+                    let w = wide(sh, part, p.size, p.face)
+                    row.push(Piece { at: nanotes.core.Range { from: k, to: n }, text: part, x: left, w, ..p.clone() })
+                    k = n
+                    left += w
+                    if k < p.at.to { out.push((nanotes.core.Range { from, to: k }, std.mem.replace(mut row, []))); from = k; left = first }
+                }
+                full = left - x
+            }
+            x += full
+            solid = 0.0
+            full = 0.0
+        }
+    }
+    out.push((nanotes.core.Range { from, to: line.to }, move row))
+    out
+}
+
+pub fn lay_out(sh: ui.Window, text: str, lines: Vec<nanotes.core.Line>, pictures: Map<str, Picture>, room: f32) -> Page needs { ui.WindowHost } {
+    let out = Page {}
+    let y: f32 = 0.0
+    let lexer = syntax.start("")
+    for i in 0..lines.len() {
+        let line = lines[i].clone()
+        match line.kind {
+            .Fence => {
+                lexer = syntax.start(line.lang)
+                out.rows.push(Row { line: i, at: line.at, y: y + 4.0, h: HEAD_H, kind: .Head { lang: line.lang.clone() } })
+                y += HEAD_H + 4.0
+                // A block with no lines still closes its card.
+                if lines[i + 1].kind is .FenceEnd { y += 10.0 }
+            },
+            .FenceEnd => { if i + 1 == lines.len() { out.rows.push(Row { line: i, at: nanotes.core.Range { from: line.at.to, to: line.at.to }, y, h: 28.0 }); y += 28.0 } },
+            .Code { last, .. } => {
+                let spans: Vec<syntax.Span> = []
+                let row = text[line.at.from..line.at.to].clone()
+                syntax.lex_line(mut lexer, row, mut spans)
+                let runs = [Run { at: nanotes.core.Range { from: line.at.from + s.start, to: line.at.from + s.end }, size: CODE, face: ui.FACE_MONO, ink: tone_ink(s.tone) } for s in spans if s.end > s.start]
+                let parts = wrap(sh, text, runs, line.at, CODE_PAD, room - CODE_PAD)
+                for k in 0..parts.len() {
+                    let end = last && k + 1 == parts.len()
+                    let h: f32 = if end { 30.0 } else { 22.7 }
+                    out.rows.push(Row { line: i, at: parts[k].0, y, h, kind: .Code { last: end }, left: CODE_PAD, pieces: parts[k].1.clone() })
+                    y += h
+                }
+                if last { y += 4.0 }
+            },
+            _ => {
+                let h: f32 = if line.kind is .Heading { level } { heading_size(level).1 + 2.9 } else { 28.1 }
+                let mark: Option<u64> = if line.task is .Some(t) { .Some(t.from) } else { line.bullet }
+                let lead: f32 = if mark is .Some(m) { wide(sh, shown(text, line.at.from, m), BODY, SANS) } else { 0.0 }
+                let runs = runs_of(text, line)
+                let first: f32 = if line.task is .Some(_) { lead + 16.0 } else if line.bullet is .Some(_) { lead + 6.0 } else { 0.0 }
+                // The indent before a mark is already in `first`.
+                if mark is .Some(m) { runs = [r for r in runs if r.at.from >= m] }
+                let parts = wrap(sh, text, runs, line.at, first, room)
+                for k in 0..parts.len() {
+                    let row = Row { line: i, at: parts[k].0, y, h, left: first, pieces: parts[k].1.clone() }
+                    if k == 0 && line.task is .Some(_) { row.box = .Some(lead) } else if k == 0 && line.bullet is .Some(_) { row.dot = .Some(lead) }
+                    out.rows.push(move row)
+                    y += h
+                }
+                for source in line.images {
+                    let .Some(p) = pictures.lookup(source) else { continue }
+                    if p.w <= 0.0 { continue }
+                    let scale = std.num.min(1.0, std.num.min(room / p.w, 360.0 / p.h))
+                    let tall = p.h * scale + 14.0
+                    out.rows.push(Row { line: i, at: nanotes.core.Range { from: line.at.to, to: line.at.to }, y, h: tall, kind: .Picture { source: source.clone(), w: p.w * scale } })
+                    y += tall
+                }
+            },
+        }
+    }
+    out.height = y
+    out
+}
+
+pub fn Row.holds_caret(r: Row) -> bool { !(r.kind is .Head { .. } | .Picture { .. }) }
+
+/// The row showing a place in the text.
+pub fn Page.row_of(p: Page, at: u64) -> u64 {
+    let best: u64 = 0
+    for i in 0..p.rows.len() { if p.rows[i].at.from <= at && p.rows[i].holds_caret() { best = i } }
+    best
+}
+
+pub fn Row.x_of(r: Row, sh: ui.Window, text: str, at: u64) -> f32 needs { ui.WindowHost } {
+    let x = r.left
+    if r.box is .Some(b) && at < r.at.to && r.pieces.len() > 0 && at < r.pieces[0].at.from { return b }
+    for p in r.pieces {
+        if at < p.at.from { return x }
+        if at < p.at.to { return p.x + wide(sh, shown(text, p.at.from, at), p.size, p.face) }
+        x = p.x + p.w
+    }
+    x
+}
+
+/// The place in a row nearest to `x`.
+pub fn Row.at_x(r: Row, sh: ui.Window, text: str, x: f32, wraps: bool) -> u64 needs { ui.WindowHost } {
+    if r.pieces.len() == 0 { return r.at.to }
+    for p in r.pieces {
+        if x >= p.x + p.w { continue }
+        let at = p.at.from
+        let left = p.x
+        while at < p.at.to {
+            let next = std.num.min(std.text.next_grapheme(text, at), p.at.to)
+            let right = p.x + wide(sh, shown(text, p.at.from, next), p.size, p.face)
+            if x < (left + right) / 2.0 { return at }
+            left = right
+            at = next
+        }
+        return at
+    }
+    let last = r.pieces[r.pieces.len() - 1].at.to
+    // The end of a wrapped row is the start of the next one.
+    if wraps { std.text.prev_grapheme(text, last) } else { last }
+}

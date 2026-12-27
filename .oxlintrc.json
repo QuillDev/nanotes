@@ -10,6 +10,7 @@
     }
   ],
   "ignorePatterns": [
+    "blood",
     "dist",
     "dist-web",
     "desktop/dist",

@@ -1,0 +1,61 @@
+namespace nanotes.core
+
+test "a note is named after its first line" {
+    assert title_of("## Hello World\nbody") == "Hello World"
+    assert title_of("\nbody") == "Untitled"
+    assert file_stem("a/b: c?") == "a b c"
+    assert file_stem("...") == "Untitled"
+    assert file_name("Hello", 0) == "Hello.md"
+    assert file_name("Hello", 2) == "Hello 2.md"
+}
+
+test "search needs every word and prefers whole runs" {
+    assert fuzzy_score("milk zebra", "Buy milk") is .None
+    let run = fuzzy_score("milk", "Buy milk") ?? 0.0
+    let spread = fuzzy_score("milk", "my idea looks ok") ?? 0.0
+    assert spread > 0.0
+    assert run > spread
+}
+
+priv fn shown(text: str) -> str {
+    let line = read_lines(text)[0].clone()
+    let out: str = ""
+    let i: u64 = 0
+    while i < text.len() {
+        let next = i + 1
+        while next < text.len() && !text.is_char_boundary(next) { next += 1 }
+        if !line.hidden.any({ h => i >= h.from && i < h.to }) { out.push(text[i..next]) }
+        i = next
+    }
+    out
+}
+
+test "marks around headings, emphasis and links are hidden" {
+    assert shown("## A **bold** and *slanted* word") == "A bold and slanted word"
+    assert shown("see [the site](https://a.test/x_y_z).") == "see the site."
+    assert shown("2 * 3 * 4 and snake **") == "2 * 3 * 4 and snake **"
+    assert shown("#hashtag") == "#hashtag"
+}
+
+test "an address in a sentence links without the full stop" {
+    let line = read_lines("go to https://a.test/b_c_d.")[0].clone()
+    assert line.links[0] == "https://a.test/b_c_d"
+    assert line.styled.len() == 1
+}
+
+test "tasks, bullets and pictures are found" {
+    let lines = read_lines("- [x] done\n- [ ] open\n* dot\n![](~/a(1).png)\n[x](notes.md)")
+    assert lines[0].task is .Some(_) && lines[0].is_done
+    assert lines[1].task is .Some(_) && !lines[1].is_done
+    assert lines[2].bullet is .Some(_) && lines[2].task is .None
+    assert lines[3].images[0] == "~/a(1).png"
+    assert lines[4].images.len() == 0
+}
+
+test "only a closed fence becomes a code block" {
+    let lines = read_lines("```ts\n# not a heading\n```\nafter\n```\nopen")
+    assert lines[0].kind is .Fence && lines[0].lang == "ts"
+    assert lines[1].kind is .Code { first, last } && first && last
+    assert lines[2].kind is .FenceEnd
+    assert lines[3].kind is .Text && lines[4].kind is .Text && lines[5].kind is .Text
+}

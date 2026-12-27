@@ -1,0 +1,5 @@
+/// Notes, Markdown and sync without a window or a network.
+Package {
+    name: "nanotes.core"
+    caps: []
+}

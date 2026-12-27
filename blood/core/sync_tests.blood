@@ -1,0 +1,130 @@
+namespace nanotes.core
+
+priv fn known(path: str, text: str) -> Ledger {
+    let l = Ledger { server: "http://a.test" }
+    l.notes.insert("one", Tracked { path: path.clone(), synced_path: path.clone(), rev: 3, hash: hash_of(text) })
+    l
+}
+
+priv fn sent(path: str, text: str) -> Remote { Remote { id: "one", path: path.clone(), content: text.clone(), hash: hash_of(text), pinned: false, rev: 4, deleted: false } }
+
+test "a note edited in both places keeps the local words in a copy" {
+    let p = known("A.md", "old").plan(sent("A.md", "theirs"), Local { was: .Some("mine"), there: .Some("mine") }, .No)
+    assert p.copies.len() == 1 && p.copies[0].1 == "mine"
+    assert p.write == .Some("theirs")
+}
+
+test "a note edited only on the server is replaced without a copy" {
+    let p = known("A.md", "old").plan(sent("A.md", "theirs"), Local { was: .Some("old"), there: .Some("old") }, .No)
+    assert p.copies.len() == 0
+    assert p.write == .Some("theirs")
+}
+
+test "a remote rename moves the file and keeps unsynced words already there" {
+    let p = known("A.md", "old").plan(sent("B.md", "old"), Local { was: .Some("old"), there: .Some("unrelated") }, .No)
+    assert p.remove == .Some("A.md")
+    assert p.copies.len() == 1 && p.copies[0].0 == "B.md" && p.copies[0].1 == "unrelated"
+    assert p.write == .Some("old")
+}
+
+test "a remote delete trashes an untouched note and spares an edited one" {
+    let gone = Remote { deleted: true, content: "", ..sent("A.md", "") }
+    assert known("A.md", "old").plan(gone, Local { was: .Some("old") }, .No).trash == .Some("A.md")
+    let kept = known("A.md", "old").plan(gone, Local { was: .Some("edited") }, .No)
+    assert kept.trash is .None && kept.remove is .None && kept.write is .None
+    assert known("A.md", "old").plan(gone, Local { was: .Some("edited") }, .Live).trash is .None
+}
+
+test "a note deleted here comes back only when the server has words that weren't seen" {
+    let l = known("A.md", "old")
+    assert l.plan(sent("A.md", "newer"), Local {}, .Dropped).write == .Some("newer")
+    let same = l.plan(Remote { pinned: true, ..sent("A.md", "old") }, Local {}, .Dropped)
+    assert same.write is .None && same.entry is .Some(_)
+}
+
+test "a note that takes another's old name keeps its file" {
+    for (one, two) in [("a", "b"), ("b", "a")] {
+        let l = Ledger { server: "http://a.test" }
+        l.notes.insert(one.clone(), Tracked { path: "B.md", synced_path: "B.md", rev: 1, hash: hash_of("first") })
+        l.notes.insert(two.clone(), Tracked { path: "B.md", synced_path: "B.md", rev: 3, hash: hash_of("second") })
+        let p = l.plan(Remote { id: one.clone(), ..sent("C.md", "first") }, Local { was: .Some("second") }, .No)
+        assert p.remove is .None && p.trash is .None && p.write == .Some("first")
+    }
+}
+
+test "the open note is never overwritten from the change list" {
+    let l = known("A.md", "old")
+    let at = Local { was: .Some("mine"), there: .Some("mine") }
+    let live = l.plan(sent("A.md", "theirs"), at, .Live)
+    assert live.write is .None && live.copies.len() == 0 && live.waits && live.entry is .None
+    let arrived = l.plan(sent("A.md", "theirs"), Local { was: .Some("theirs"), there: .Some("theirs") }, .Live)
+    assert arrived.write is .None && !arrived.waits && (arrived.entry ?? Tracked { path: "", synced_path: "", rev: 0, hash: "" }).rev == 4
+    let apart = l.plan(sent("A.md", "theirs"), at, .Apart)
+    assert apart.write is .None && apart.waits && apart.entry is .None
+}
+
+test "a push carries edits, renames, new notes and deletes, but not the open note's text" {
+    let l = known("A.md", "old")
+    l.notes.insert("two", Tracked { path: "Two.md", synced_path: "Two.md", rev: 1, hash: hash_of("two") })
+    let files: Map<str, str> = Map.new()
+    files.insert("A.md", "edited")
+    files.insert("New.md", "fresh")
+    let ops = l.ops(files, [], [], ["n1"])
+    assert ops.len() == 3
+    assert ops[0].id == "one" && ops[0].base == 3 && ops[0].content == .Some("edited")
+    assert ops[1].id == "two" && ops[1].deleted
+    assert ops[2].id == "n1" && ops[2].base == 0 && ops[2].content == .Some("fresh")
+    assert !l.ops(files, [], ["one"], ["n1"]).any({ o => o.id == "one" })
+}
+
+test "the Electron app's record reads back the same" {
+    let l = read_ledger("{\"serverUrl\":\"https://a.test\",\"cursor\":9,\"notes\":{\"x-1\":{\"path\":\"Q \\\"x\\\".md\",\"rev\":7,\"contentHash\":\"ab\",\"pinned\":true,\"deleted\":false}}}") ?? Ledger { server: "" }
+    let again = read_ledger(write_ledger(l)) ?? Ledger { server: "" }
+    assert again.server == "https://a.test" && again.cursor == 9
+    assert again.id_of("Q \"x\".md") == .Some("x-1")
+    assert read_ledger("not json") is .None
+}
+
+test "two people typing at once end with the same text and see each other's place" {
+    let a = Live.new("n", 11, "Ann", .None, "")
+    let b = Live.new("n", 22, "Bob", .None, "")
+    let host = Doc.new(1)
+    let _ = host.set_text("hello world")
+    let all = std.enc.base64_str(host.save(), .Standard)
+    assert a.joined(all, 1) && b.joined(all, 1)
+    let from_a = read_word((a.typed("hello big world") ?? "").replace("\"type\":\"yjs-update\"", "\"rev\":2,\"type\":\"yjs-update\""))
+    let from_b = read_word(b.typed("hello world!") ?? "")
+    if from_b is .Change { update, .. } { assert a.changed(update) } else { assert false }
+    if from_a is .Change { update, .. } { assert b.changed(update) } else { assert false }
+    assert a.text() == "hello big world!" && b.text() == a.text()
+    a.stand(6, 9)
+    if read_word(a.presence(true, 5) ?? "") is .Presence { update, .. } { b.heard(update, 5) } else { assert false }
+    let seen = b.marks(5)
+    assert seen.len() == 1 && seen[0].name == "Ann" && seen[0].anchor == 6 && seen[0].caret == 9
+    assert b.marks(40_000_000_000).len() == 0
+}
+
+test "a pin changed elsewhere leaves words typed here to be pushed" {
+    let l = known("A.md", "old")
+    let p = l.plan(Remote { pinned: true, ..sent("A.md", "old") }, Local { was: .Some("mine"), there: .Some("mine") }, .No)
+    assert p.copies.len() == 0 && p.write is .None && p.entry is .Some(_)
+    assert l.plan(Remote { rev: 3, ..sent("A.md", "old") }, Local { was: .Some("mine"), there: .Some("mine") }, .No).entry is .None
+}
+
+test "words typed while the server's copy was on its way are kept" {
+    assert merged("one two", "one two three", "zero one two") == "zero one two three"
+    assert merged("one two", "zero one two", "one two three") == "zero one two three"
+    assert merged("a b c", "a X c", "a Y c") == "a YX c"
+}
+
+test "words typed after the server answered, or that it dropped, don't count as synced" {
+    let host = Doc.new(1)
+    let _ = host.set_text("hello")
+    let l = Live.new("n", 11, "Ann", .None, "")
+    let before = std.enc.base64_str(host.save(), .Standard)
+    assert l.joined(before, 1) && whole_text(before) == .Some(l.text())
+    let said = l.typed("hello more") ?? ""
+    assert whole_text(before) != .Some(l.text())
+    if read_word(said.replace("\"type\":\"yjs-update\"", "\"rev\":2,\"type\":\"yjs-update\"")) is .Change { update, .. } { let _ = (try host.apply(unwire(update) ?? [])).is_ok() }
+    assert whole_text(std.enc.base64_str(host.save(), .Standard)) == .Some(l.text())
+}

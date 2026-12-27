@@ -1,0 +1,15 @@
+/// Launch at login on Linux: the same XDG autostart entry the Electron app writes.
+namespace nanotes.desktop
+
+priv fn entry_path() -> str needs { std.sys.Env } { std.path.join(std.path.join(nako.native.config_root(), "autostart"), "nanotes.desktop") }
+
+pub fn starts_at_login() -> bool needs { std.sys.Env, std.sys.Fs } { std.sys.Fs.exists(entry_path()) ?? false }
+
+pub fn start_at_login(on: bool) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let path = entry_path()
+    if !on { return (try std.sys.Fs.remove(path)).is_ok() }
+    let exe = std.sys.Fs.read_link("/proc/self/exe") ?? return false
+    let quoted = if exe.contains(" ") { "\"$exe\"" } else { exe }
+    let text = "[Desktop Entry]\nType=Application\nName=NaNotes\nExec=$quoted\nX-GNOME-Autostart-enabled=true\n"
+    try { std.sys.Fs.make_dir_all(std.path.parent(path) ?? ".")?; std.sys.Fs.write_atomic(path, std.bytes.of_str(text))?; true } catch { _ => false }
+}

@@ -1,0 +1,16 @@
+/// The nanotes apps. Windows, drawing and device services come from the pinned nako-native.
+Workspace {
+    members: [
+        "core", "desktop",
+        "nako-native/native", "nako-native/desktop", "nako-native/platform", "nako-native/tls", "nako-native/linux-host", "nako-native/mac-host", "nako-native/android-host",
+        "nako-native/ui/kit/*", "nako-native/ui/ui",
+        "nako-native/renderer/host", "nako-native/renderer/android", "nako-native/renderer/android_vulkan", "nako-native/renderer/gfx", "nako-native/renderer/paint",
+        "nako-native/renderer/presenter", "nako-native/renderer/recovery", "nako-native/renderer/vulkan", "nako-native/renderer/metal", "nako-native/renderer/metal_frame"
+    ]
+    grants: [
+        Grant { via: ["http", "schedule"], caps: [.Clock] }
+        Grant { via: ["http", "tls"], caps: [.Fs] }
+        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+    ]
+    toolchain: "0.0.24"
+}

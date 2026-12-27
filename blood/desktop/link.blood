@@ -1,0 +1,103 @@
+/// Talks to the notes server on threads of its own. The window decides what to say and what to do with the answers.
+namespace nanotes.desktop
+
+@derive(Copy, Eq)
+pub enum Errand { Pull, Push, Pair, Poll, Name }
+
+/// One request. `turn` tells answers for an earlier server or login apart.
+pub struct Request { pub errand: Errand, pub turn: u64, pub url: str, pub token: str = "", pub body: str = "" }
+
+pub enum Order { Dial { turn: u64, url: str, token: str }, Say(str), Hang }
+
+pub enum News {
+    /// `status` is 0 when no answer came.
+    Answer { errand: Errand, turn: u64, status: u64, body: str }
+    Said { turn: u64, text: str }
+    /// `refused` when trying again won't help.
+    Down { turn: u64, refused: bool }
+}
+
+priv const MOST_ANSWER: u64 = 268_435_456
+priv const PING_NS: u64 = 20_000_000_000
+priv const PONG_NS: u64 = 5_000_000_000
+priv const HEAR_NS: u64 = 25_000_000
+
+priv fn ask(q: Request) -> (u64, str) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, http.Tls, http.HostLookup } {
+    let r = if q.errand is .Pull { http.ClientRequest.get(q.url) } else if q.errand is .Name { http.ClientRequest.patch(q.url) } else { http.ClientRequest.post(q.url) }
+    if q.body.len() > 0 { r = r.with_json_body(q.body) }
+    if q.token.len() > 0 { r = match move (try r.with_bearer(q.token)) { .Ok(x) => x, .Err(_) => return (0, "") } }
+    r = r.with_max_response_bytes(MOST_ANSWER).with_timeout(http.ClientTimeout { total_ms: 20_000 })
+    match move (try nako_tls.ask(r)) { .Ok(a) => (a.status.to_u64(), std.text.from_utf8_lossy(a.body)), .Err(_) => (0, "") }
+}
+
+/// Sends requests one at a time until `asks` closes.
+pub fn run_errands(asks: std.sync.Channel<Request>, news: std.sync.Channel<News>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, http.Tls, http.HostLookup } {
+    while (try asks.recv()).ok() is .Some(q) {
+        let (status, body) = ask(q)
+        let _ = news.send(.Answer { errand: q.errand, turn: q.turn, status, body })
+    }
+}
+
+/// What ended a connection, and the order that did if one did.
+priv enum End { Lost, Refused, Told(Order), Closed }
+
+priv fn talk(turn: u64, url: str, token: str, orders: std.sync.Channel<Order>, news: std.sync.Channel<News>) -> (End, bool)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, http.Tls, http.HostLookup }
+{
+    let limits = http.WsClientConfig { max_frame_bytes: MOST_ANSWER, max_message_bytes: MOST_ANSWER }
+    let made = try nako_tls.Link.open(url, limits)
+    let link = match move made { .Ok(l) => l, .Err(_) => return (End.Lost, false) }
+    defer nako_tls.Link.drop(move link)
+    if (try link.say("{\"type\":\"auth\",\"token\":${std.json.encode(token)}}", 10_000)).is_err() { return (End.Lost, false) }
+    let heard_at = std.sys.Clock.now()
+    let pinged_at = heard_at
+    let was_heard = false
+    loop {
+        loop {
+            match move orders.try_recv() {
+                .Ok(.Say(text)) => if (try link.say(text, 10_000)).is_err() { return (End.Lost, was_heard) },
+                .Ok(other) => return (End.Told(move other), was_heard),
+                .Err(why) => { if why is .Closed { return (End.Closed, was_heard) }; break },
+            }
+        }
+        let now = std.sys.Clock.now()
+        if heard_at < pinged_at && now - pinged_at > PONG_NS { return (End.Lost, was_heard) }
+        if heard_at >= pinged_at && now - pinged_at > PING_NS { pinged_at = now; if (try link.say("{\"type\":\"ping\"}", 5_000)).is_err() { return (End.Lost, was_heard) } }
+        match move (try link.hear(HEAR_NS)) {
+            .Ok(.Text { text }) => { heard_at = std.sys.Clock.now(); was_heard = true; let _ = news.send(.Said { turn, text: text.clone() }) },
+            .Ok(.Over { code }) => return (if code == 4401 { End.Refused } else { End.Lost }, was_heard),
+            .Ok(.Other) => heard_at = std.sys.Clock.now(),
+            .Ok(.Quiet) => (),
+            .Err(_) => return (End.Lost, was_heard),
+        }
+    }
+}
+
+/// Keeps one live connection, trying again when it drops, until `orders` closes.
+pub fn stay_linked(orders: std.sync.Channel<Order>, news: std.sync.Channel<News>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, http.Tls, http.HostLookup } {
+    let next: Option<Order> = .None
+    let wait: u64 = 0
+    loop {
+        let order = match move std.mem.replace(mut next, .None) { .Some(o) => o, .None => match move (try orders.recv()) { .Ok(o) => o, .Err(_) => return } }
+        let .Dial { turn, url, token } = order else { continue }
+        wait = 250_000_000
+        while next is .None {
+            let (end, worked) = talk(turn, url, token, orders, news)
+            if worked { wait = 250_000_000 }
+            match move end {
+                .Closed => return,
+                .Told(o) => { next = .Some(move o); continue },
+                .Refused => { let _ = news.send(.Down { turn, refused: true }); break },
+                .Lost => { let _ = news.send(.Down { turn, refused: false }) },
+            }
+            let until = std.sys.Clock.now() + wait
+            wait = std.num.min(wait * 9 / 5, 10_000_000_000)
+            // What was said meanwhile goes with the next join.
+            while next is .None {
+                let now = std.sys.Clock.now()
+                if now >= until { break }
+                match move orders.recv_timeout(until - now) { .Ok(.Say(_)) => (), .Ok(o) => next = .Some(move o), .Err(why) => if why is .Closed { return } }
+            }
+        }
+    }
+}

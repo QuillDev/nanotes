@@ -1,0 +1,50 @@
+/// Hotkeys as the settings file keeps them, like "alt+KeyN": modifiers, then the physical key.
+namespace nanotes.core
+
+@derive(Copy, Eq)
+pub struct Hotkey { pub key: u32, pub ctrl: bool = false, pub alt: bool = false, pub shift: bool = false, pub super: bool = false }
+
+/// Where each key is on an X11 keyboard.
+priv fn x11_key(code: str) -> Option<u32> {
+    let rows: [(u32, str); 4] = [(24, "QWERTYUIOP"), (38, "ASDFGHJKL"), (52, "ZXCVBNM"), (10, "1234567890")]
+    for (first, keys) in rows {
+        for i in 0..keys.len() {
+            let name = keys[i..i + 1].clone()
+            if code == "Key$name" || code == "Digit$name" { return .Some(first + i.to_u32()) }
+        }
+    }
+    for n in 1..11u32 { if code == "F$n" { return .Some(66 + n) } }
+    let named: [(str, u32); 28] = [("F11", 95), ("F12", 96), ("Space", 65), ("Enter", 36), ("Tab", 23), ("Backspace", 22), ("Delete", 119), ("Insert", 118), ("Home", 110), ("End", 115),
+        ("PageUp", 112), ("PageDown", 117), ("ArrowUp", 111), ("ArrowDown", 116), ("ArrowLeft", 113), ("ArrowRight", 114), ("Minus", 20), ("Equal", 21), ("BracketLeft", 34), ("BracketRight", 35),
+        ("Backslash", 51), ("Semicolon", 47), ("Quote", 48), ("Comma", 59), ("Period", 60), ("Slash", 61), ("Backquote", 49), ("Escape", 9)]
+    for (name, key) in named { if code == name { return .Some(key) } }
+    .None
+}
+
+pub fn read_hotkey(text: str) -> Option<Hotkey> {
+    let parts = text.split("+")
+    let out = Hotkey { key: x11_key(parts[parts.len() - 1].trim())? }
+    for i in 0..parts.len() - 1 {
+        match lower(parts[i].trim()) {
+            "alt" | "option" => out.alt = true,
+            "shift" => out.shift = true,
+            "control" | "ctrl" | "commandorcontrol" | "cmdorctrl" => out.ctrl = true,
+            "super" | "meta" | "cmd" | "command" => out.super = true,
+            _ => return .None,
+        }
+    }
+    .Some(out)
+}
+
+/// The hotkey as people read it, like "Alt+N".
+pub fn hotkey_label(text: str) -> str {
+    let out: Vec<str> = []
+    for raw in text.split("+") {
+        let part = raw.trim()
+        out.push(match lower(part) {
+            "alt" | "option" => "Alt", "shift" => "Shift", "control" | "ctrl" | "commandorcontrol" | "cmdorctrl" => "Ctrl", "super" | "meta" | "cmd" | "command" => "Super",
+            _ => if part.len() == 4 && part.starts_with("Key") { part[3..].clone() } else if part.len() == 6 && part.starts_with("Digit") { part[5..].clone() } else { part.clone() },
+        })
+    }
+    std.text.join(out, "+")
+}

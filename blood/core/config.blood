@@ -1,0 +1,77 @@
+/// Settings, in the same `settings.json` the Electron app keeps.
+namespace nanotes.core
+
+pub struct Config {
+    pub notes_dir: str = "~/.nanotes"
+    pub note_path: str = "Untitled.md"
+    pub hotkey: str = "alt+KeyN"
+    pub pinned: Vec<str> = []
+    pub tint: str = "#09090b"
+    pub opacity: f64 = 0.32
+    pub blur: f64 = 0.0
+    pub sync_url: str = ""
+    pub sync_token: str = ""
+    pub device_name: str = ""
+}
+
+priv fn text_in(c: std.json.Cursor, key: str) -> str { ((try c.opt_str(key)).ok() ?? .None) ?? "" }
+
+priv fn number_in(c: std.json.Cursor, key: str, normal: f64, least: f64, most: f64) -> f64 {
+    std.num.clamp(((try c.opt_f64(key)).ok() ?? .None) ?? normal, least, most)
+}
+
+pub fn is_color(text: str) -> bool {
+    if text.len() != 7 || text.byte(0) != '#' { return false }
+    for i in 1..7 { if std.enc.hex_nibble(text.byte(i)) is .None { return false } }
+    true
+}
+
+/// Anything missing or out of range becomes the default.
+pub fn read_config(json: str) -> Config {
+    let c = std.json.Cursor.new(json)
+    let out = Config {}
+    let dir = text_in(c, "notesDir")
+    if dir.trim().len() > 0 { out.notes_dir = dir }
+    let path = text_in(c, "notePath")
+    if path.trim().len() > 0 && !path.contains("/") { out.note_path = path }
+    let hotkey = text_in(c, "hotkey")
+    if hotkey.trim().len() > 0 { out.hotkey = hotkey }
+    let tint = text_in(c, "glassTint")
+    if is_color(tint) { out.tint = tint }
+    out.opacity = number_in(c, "glassOpacity", 0.32, 0.12, 0.96)
+    out.blur = number_in(c, "glassBlur", 0.0, 0.0, 40.0)
+    out.sync_url = text_in(c, "syncUrl")
+    out.sync_token = text_in(c, "syncToken")
+    let count: u64 = 0
+    for ch in text_in(c, "syncDeviceName").trim().chars() { if count < 80 { std.text.push_scalar(mut out.device_name, ch) }; count += 1 }
+    if ((try c.opt_field("pinnedPaths")).ok() ?? .None) is .Some(list) {
+        let at = list
+        while ((try at.next_elem()).ok() ?? .None) is .Some(one) { if (try one.as_str()).ok() is .Some(p) { out.pinned.push(p.clone()) } }
+    }
+    out
+}
+
+pub fn write_config(c: Config) -> str {
+    let pins = std.text.join([std.json.encode(p) for p in c.pinned], ", ")
+    let out: str = "{\n"
+    for (key, value) in [("notesDir", c.notes_dir.clone()), ("notePath", c.note_path.clone()), ("hotkey", c.hotkey.clone()), ("glassTint", c.tint.clone()), ("syncUrl", c.sync_url.clone()), ("syncToken", c.sync_token.clone()), ("syncDeviceName", c.device_name.clone())] {
+        out.push("  \"$key\": ${std.json.encode(value)},\n")
+    }
+    out.push("  \"pinnedPaths\": [$pins],\n  \"glassOpacity\": ${std.json.encode(c.opacity)},\n  \"glassBlur\": ${std.json.encode(c.blur)}\n}")
+    out
+}
+
+/// Where the window was, in the same `window-frame.json` the Electron app keeps.
+@derive(Copy, Eq)
+pub struct Frame { pub x: i64, pub y: i64, pub w: i64, pub h: i64 }
+
+priv fn side_in(c: std.json.Cursor, key: str) -> Option<i64> { (try c.opt_i64(key)).ok() ?? .None }
+
+/// Nothing when a side is missing or too small to use.
+pub fn read_frame(json: str) -> Option<Frame> {
+    let c = std.json.Cursor.new(json)
+    let f = Frame { x: side_in(c, "x")?, y: side_in(c, "y")?, w: side_in(c, "width")?, h: side_in(c, "height")? }
+    if f.w >= 300 && f.h >= 300 && f.w <= 20_000 && f.h <= 20_000 { .Some(f) } else { .None }
+}
+
+pub fn write_frame(f: Frame) -> str { "{\n  \"x\": ${f.x},\n  \"y\": ${f.y},\n  \"width\": ${f.w},\n  \"height\": ${f.h}\n}" }

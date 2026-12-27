@@ -1,0 +1,226 @@
+/// How each line of a note looks while it is edited. Marks are hidden, never removed.
+namespace nanotes.core
+
+@derive(Copy, Eq)
+pub enum Look { Bold, Italic, Link }
+
+/// Bytes of the whole note.
+@derive(Copy, Eq)
+pub struct Range { pub from: u64, pub to: u64 }
+
+@derive(Copy, Eq)
+pub struct Styled { pub at: Range, pub look: Look }
+
+@derive(Copy, Eq)
+pub enum LineKind {
+    Text
+    Heading { level: u64 }
+    /// The opening fence of a closed block, shown as its header.
+    Fence
+    Code { first: bool, last: bool }
+    /// The closing fence, which isn't shown.
+    FenceEnd
+}
+
+pub struct Line {
+    pub at: Range
+    pub kind: LineKind = LineKind.Text
+    pub hidden: Vec<Range> = []
+    pub styled: Vec<Styled> = []
+    /// `- [ ]`, drawn as a box.
+    pub task: Option<Range> = .None
+    pub is_done: bool = false
+    /// The list mark, drawn as a dot.
+    pub bullet: Option<u64> = .None
+    pub images: Vec<str> = []
+    /// Where links go, in the order of their `Link` looks.
+    pub links: Vec<str> = []
+    /// The language of a fence and its code.
+    pub lang: str = ""
+}
+
+priv fn at(text: str, i: u64, end: u64) -> u8 { if i < end { text.byte(i) } else { 0 } }
+priv fn is_space(c: u8) -> bool { c == ' ' || c == '\t' || c == '\r' }
+
+/// The end of a run of `c` from `i`.
+priv fn run_end(text: str, i: u64, end: u64, c: u8) -> u64 {
+    let n = i
+    while n < end && text.byte(n) == c { n += 1 }
+    n
+}
+
+priv fn skip_space(text: str, i: u64, end: u64) -> u64 {
+    let n = i
+    while n < end && is_space(text.byte(n)) { n += 1 }
+    n
+}
+
+@derive(Copy)
+priv struct FenceMark { char: u8, len: u64, info: u64 }
+
+priv fn fence_at(text: str, line: Range) -> Option<FenceMark> {
+    let i = skip_space(text, line.from, line.to)
+    let c = at(text, i, line.to)
+    if c != '`' && c != '~' { return .None }
+    let info = run_end(text, i, line.to, c)
+    if info - i < 3 { return .None }
+    for k in info..line.to { if text.byte(k) == '`' || text.byte(k) == '~' { return .None } }
+    .Some(FenceMark { char: c, len: info - i, info })
+}
+
+priv fn lines_of(text: str) -> Vec<Line> {
+    let out: Vec<Line> = []
+    let from: u64 = 0
+    for i in 0..text.len() { if text.byte(i) == '\n' { out.push(Line { at: Range { from, to: i } }); from = i + 1 } }
+    out.push(Line { at: Range { from, to: text.len() } })
+    out
+}
+
+/// Every line of a note, one for each line break and one more.
+pub fn read_lines(text: str) -> Vec<Line> {
+    let out = lines_of(text)
+    let i: u64 = 0
+    while i < out.len() {
+        if fence_at(text, out[i].at) is .Some(open) {
+            let close: Option<u64> = .None
+            for k in i + 1..out.len() {
+                if fence_at(text, out[k].at) is .Some(f) && f.char == open.char && f.len >= open.len && skip_space(text, f.info, out[k].at.to) == out[k].at.to { close = .Some(k); break }
+            }
+            if close is .Some(end) {
+                let lang = text[open.info..out[i].at.to].trim().clone()
+                out[i].kind = .Fence
+                out[i].lang = lang.clone()
+                for k in i + 1..end { out[k].kind = .Code { first: k == i + 1, last: k + 1 == end }; out[k].lang = lang.clone() }
+                out[end].kind = .FenceEnd
+                i = end + 1
+                continue
+            }
+        }
+        out[i] = read_text(text, out[i].at)
+        i += 1
+    }
+    out
+}
+
+priv fn read_text(text: str, line: Range) -> Line {
+    let out = Line { at: line }
+    let (from, end) = (line.from, line.to)
+    let marks = run_end(text, from, end, '#')
+    if marks > from && marks - from <= 6 && marks < end && is_space(text.byte(marks)) {
+        out.kind = .Heading { level: marks - from }
+        out.hidden.push(Range { from, to: marks + 1 })
+    }
+    let mark = skip_space(text, from, end)
+    let c = at(text, mark, end)
+    if (c == '-' || c == '*' || c == '+') && is_space(at(text, mark + 1, end)) {
+        let box = skip_space(text, mark + 1, end)
+        let state = at(text, box + 1, end)
+        if at(text, box, end) == '[' && (state == ' ' || state == 'x' || state == 'X') && at(text, box + 2, end) == ']' && is_space(at(text, box + 3, end)) {
+            out.task = .Some(Range { from: mark, to: box + 3 })
+            out.is_done = state != ' '
+        } else { out.bullet = .Some(mark) }
+    }
+    read_links(text, mut out)
+    read_emphasis(text, mut out, 2)
+    read_emphasis(text, mut out, 1)
+    out.hidden.sort_by { a, b => a.from.cmp(b.from) }
+    out
+}
+
+priv fn ends_with_picture(target: str) -> bool {
+    let path = lower(target.split("#")[0].split("?")[0])
+    for ext in [".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp", ".avif"] { if path.ends_with(ext) { return true } }
+    false
+}
+
+pub fn is_web(target: str) -> bool { target.starts_with("http://") || target.starts_with("https://") }
+
+/// The end of a link target opened at `from`, allowing pairs of parentheses inside it.
+priv fn target_end(text: str, from: u64, end: u64) -> Option<u64> {
+    let depth: u64 = 0
+    for i in from..end {
+        match text.byte(i) { '(' => depth += 1, ')' => { if depth == 0 { return .Some(i) }; depth -= 1 }, _ => () }
+    }
+    .None
+}
+
+priv fn free(taken: Vec<Range>, from: u64, to: u64) -> bool { !taken.any({ t => from < t.to && to > t.from }) }
+
+priv fn add_link(mut line: Line, whole: Range, words: Range, move url: str) {
+    if words.from > whole.from { line.hidden.push(Range { from: whole.from, to: words.from }) }
+    if whole.to > words.to { line.hidden.push(Range { from: words.to, to: whole.to }) }
+    line.styled.push(Styled { at: words, look: .Link })
+    line.links.push(move url)
+}
+
+priv fn read_links(text: str, mut line: Line) {
+    let end = line.at.to
+    let i = line.at.from
+    while i < end {
+        let c = text.byte(i)
+        if c == '[' {
+            let close = i + 1
+            while close < end && text.byte(close) != ']' { close += 1 }
+            if at(text, close, end) == ']' && at(text, close + 1, end) == '(' && target_end(text, close + 2, end) is .Some(stop) {
+                let target = text[close + 2..stop].trim().split(" ")[0].clone()
+                if target.starts_with("<") && target.ends_with(">") { target = target[1..target.len() - 1].clone() }
+                let is_image = i > line.at.from && text.byte(i - 1) == '!'
+                if target.len() > 0 && (is_image || ends_with_picture(target)) { line.images.push(target.clone()) }
+                else if is_web(target) && close > i + 1 { add_link(mut line, Range { from: i, to: stop + 1 }, Range { from: i + 1, to: close }, target.clone()) }
+                i = stop + 1
+                continue
+            }
+        }
+        if c == 'h' && is_web(text[i..end]) {
+            let stop = i
+            while stop < end {
+                let u = text.byte(stop)
+                if is_space(u) || u == '<' || u == '>' || u == '(' || u == ')' || u == '[' || u == ']' { break }
+                stop += 1
+            }
+            // Punctuation after an address belongs to the sentence.
+            while stop > i { match text.byte(stop - 1) { '.' | ',' | ';' | ':' | '!' | '?' | '\'' | '"' => stop -= 1, _ => break } }
+            let url = Range { from: i, to: stop }
+            if stop - i > 8 { add_link(mut line, url, url, text[i..stop].clone()) }
+            i = std.num.max(stop, i + 1)
+            continue
+        }
+        i += 1
+    }
+}
+
+/// `**bold**` for two marks, `*italic*` for one. Underscores work too.
+priv fn read_emphasis(text: str, mut line: Line, marks: u64) {
+    let end = line.at.to
+    let taken: Vec<Range> = []
+    for s in line.styled {
+        // A look and the marks around it.
+        let whole = s.at
+        for h in line.hidden { if h.to == s.at.from { whole.from = h.from }; if h.from == s.at.to { whole.to = h.to } }
+        taken.push(whole)
+    }
+    if line.task is .Some(t) { taken.push(t) }
+    if line.bullet is .Some(b) { taken.push(Range { from: b, to: b + 1 }) }
+    let i = line.at.from
+    while i < end {
+        let c = text.byte(i)
+        if c != '*' && c != '_' { i += 1; continue }
+        let open = run_end(text, i, end, c)
+        if open - i != marks || open >= end || is_space(text.byte(open)) { i = open; continue }
+        let k = open
+        let close: Option<u64> = .None
+        while k < end {
+            if text.byte(k) != c { k += 1; continue }
+            let stop = run_end(text, k, end, c)
+            if stop - k == marks && !is_space(text.byte(k - 1)) { close = .Some(k); break }
+            k = stop
+        }
+        let .Some(shut) = close else { i = open; continue }
+        if free(taken, i, shut + marks) {
+            line.hidden.push(Range { from: i, to: open })
+            line.hidden.push(Range { from: shut, to: shut + marks })
+            line.styled.push(Styled { at: Range { from: open, to: shut }, look: if marks == 2 { .Bold } else { .Italic } })
+        }
+        i = shut + marks
+    }
+}

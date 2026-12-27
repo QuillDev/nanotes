@@ -1,0 +1,351 @@
+/// The text being edited: caret, selection, undo and what the keys do in Markdown.
+namespace nanotes.core
+
+/// `put` went over `gone` at `at`.
+priv struct Step { at: u64, gone: str, put: str, anchor: u64, caret: u64 }
+
+pub struct Pad {
+    pub text: str = ""
+    pub lines: Vec<Line> = read_lines("")
+    pub anchor: u64 = 0
+    pub caret: u64 = 0
+    priv undo: Vec<Step> = []
+    priv redo: Vec<Step> = []
+    /// Whether the next typed character joins the last step.
+    priv joins: bool = false
+}
+
+priv const MOST_STEPS: u64 = 500
+
+pub fn Pad.new(text: str) -> Pad { let p = Pad { text: text.clone(), lines: read_lines(text) }; p.caret = p.settle(text.len(), false); p.anchor = p.caret; p }
+
+pub fn Pad.low(p: Pad) -> u64 { std.num.min(p.anchor, p.caret) }
+pub fn Pad.high(p: Pad) -> u64 { std.num.max(p.anchor, p.caret) }
+pub fn Pad.selected(p: Pad) -> str { p.text[p.low()..p.high()].clone() }
+
+/// The line holding a place in the text.
+pub fn Pad.line_at(p: Pad, at: u64) -> u64 {
+    let lo: u64 = 0
+    let hi = p.lines.len()
+    while hi - lo > 1 { let mid = (lo + hi) / 2; if p.lines[mid].at.from <= at { lo = mid } else { hi = mid } }
+    lo
+}
+
+priv fn Pad.swap(mut p: Pad, from: u64, to: u64, text: str) {
+    let next = p.text[0..from].clone()
+    next.push(text)
+    next.push(p.text[to..])
+    p.lines = read_lines(next)
+    p.text = move next
+}
+
+/// Puts `text` over the bytes from `from` to `to` as one undo step, with the caret at `caret`.
+pub fn Pad.change(mut p: Pad, from: u64, to: u64, text: str, caret: u64) {
+    if from == to && text.len() == 0 { return }
+    p.undo.push(Step { at: from, gone: p.text[from..to].clone(), put: text.clone(), anchor: p.anchor, caret: p.caret })
+    if p.undo.len() > MOST_STEPS { p.undo.drop_front(1) }
+    p.redo = []
+    p.joins = false
+    p.swap(from, to, text)
+    p.caret = caret
+    p.anchor = caret
+}
+
+/// A pause in typing starts a new undo step.
+pub fn Pad.pause(mut p: Pad) { p.joins = false }
+
+pub fn Pad.step_back(mut p: Pad) -> bool {
+    let .Some(s) = (try p.undo.pop()).ok() else { return false }
+    p.swap(s.at, s.at + s.put.len(), s.gone)
+    p.anchor = s.anchor
+    p.caret = s.caret
+    p.redo.push(move s)
+    p.joins = false
+    true
+}
+
+pub fn Pad.step_forward(mut p: Pad) -> bool {
+    let .Some(s) = (try p.redo.pop()).ok() else { return false }
+    p.swap(s.at, s.at + s.gone.len(), s.put)
+    p.caret = s.at + s.put.len()
+    p.anchor = p.caret
+    p.undo.push(move s)
+    p.joins = false
+    true
+}
+
+/// Takes text changed elsewhere, keeping the caret by its neighbors and undo to what was typed here.
+pub fn Pad.follow(mut p: Pad, next: str) {
+    if next == p.text { return }
+    let (from, to, end) = changed_span(p.text, next)
+    let grown = end - from
+    p.undo = shifted(p.undo, from, to, grown, false)
+    p.redo = shifted(p.redo, from, to, grown, true)
+    p.anchor = moved(p.anchor, from, to, grown)
+    p.caret = moved(p.caret, from, to, grown)
+    p.swap(from, to, next[from..end])
+    p.joins = false
+}
+
+/// Steps moved past a change made elsewhere. One it touched can't be taken any more, nor can those behind it.
+priv fn shifted(steps: Vec<Step>, from: u64, to: u64, grown: u64, is_redo: bool) -> Vec<Step> {
+    let kept: Vec<Step> = []
+    let (lo, hi) = (from, to)
+    let k = steps.len()
+    while k > 0 {
+        k -= 1
+        let s = steps[k].clone()
+        // What the step finds in the text, and what it leaves there.
+        let (here, after) = if is_redo { (s.gone.len(), s.put.len()) } else { (s.put.len(), s.gone.len()) }
+        if hi <= s.at { s.at = s.at + grown - (to - from) }
+        else if lo >= s.at + here { lo = lo + after - here; hi = hi + after - here }
+        else { break }
+        s.anchor = moved(s.anchor, lo, hi, grown)
+        s.caret = moved(s.caret, lo, hi, grown)
+        kept.push(move s)
+    }
+    let out: Vec<Step> = []
+    while (try kept.pop()).ok() is .Some(s) { out.push(move s) }
+    out
+}
+
+priv fn moved(at: u64, from: u64, to: u64, grown: u64) -> u64 { if at <= from { at } else if at >= to { at - to + from + grown } else { from + grown } }
+
+// ---- moving ----
+
+/// The nearest place a caret may stand: not in a hidden mark, nor on a fence.
+pub fn Pad.settle(p: Pad, want: u64, ahead: bool) -> u64 {
+    let at = std.num.min(want, p.text.len())
+    let forward = ahead
+    for _ in 0..8 {
+        let i = p.line_at(at)
+        let line = p.lines[i]
+        match line.kind {
+            .Fence => {
+                if !forward && i > 0 { at = line.at.from - 1 } else { forward = true; at = p.lines[i + 1].at.from }
+                continue
+            },
+            .FenceEnd => {
+                if i + 1 == p.lines.len() && (forward || at == line.at.to) { return line.at.to }
+                if forward { at = line.at.to + 1 } else { at = line.at.from - 1 }
+                continue
+            },
+            _ => (),
+        }
+        for h in line.hidden { if at >= h.from && at < h.to && (h.from == line.at.from || at > h.from) { at = if forward || h.from == line.at.from { h.to } else { h.from } } }
+        if line.task is .Some(t) && at > t.from && at < t.to { at = if forward { t.to } else { t.from } }
+        return at
+    }
+    at
+}
+
+priv fn Pad.is_hidden(p: Pad, at: u64) -> bool {
+    let line = p.lines[p.line_at(at)]
+    line.kind is .Fence | .FenceEnd || line.hidden.any({ h => at >= h.from && at < h.to }) || (line.task is .Some(t) && at >= t.from && at < t.to)
+}
+
+/// One character over, past hidden marks.
+pub fn Pad.left_of(p: Pad, at: u64) -> u64 {
+    if at == 0 { return 0 }
+    let line = p.lines[p.line_at(at)]
+    if line.task is .Some(t) && at > t.from && at <= t.to { return t.from }
+    let from = at
+    // Marks at the start of a line leave nowhere to stand before them.
+    for h in line.hidden { if h.from == line.at.from && at == h.to { if h.from == 0 { return at }; return p.settle(h.from - 1, false) } }
+    for _ in 0..line.hidden.len() { for h in line.hidden { if h.to == from { from = h.from } } }
+    if from == 0 { return at }
+    p.settle(std.text.prev_grapheme(p.text, from), false)
+}
+
+pub fn Pad.right_of(p: Pad, at: u64) -> u64 {
+    if at >= p.text.len() { return at }
+    let line = p.lines[p.line_at(at)]
+    if line.task is .Some(t) && at >= t.from && at < t.to { return t.to }
+    let from = at
+    for _ in 0..line.hidden.len() { for h in line.hidden { if h.from == from { from = h.to } } }
+    if from >= p.text.len() { return at }
+    p.settle(std.text.next_grapheme(p.text, from), true)
+}
+
+priv fn Pad.is_word(p: Pad, at: u64) -> bool {
+    let c = p.text.byte(at)
+    !p.is_hidden(at) && (c >= 128 || c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'))
+}
+
+pub fn Pad.word_left(p: Pad, from: u64) -> u64 {
+    let at = from
+    while at > 0 && !p.is_word(at - 1) { at -= 1 }
+    while at > 0 && (p.is_word(at - 1) || (p.is_hidden(at - 1) && at > 1 && p.is_word(at - 2))) { at -= 1 }
+    p.settle(at, false)
+}
+
+pub fn Pad.word_right(p: Pad, from: u64) -> u64 {
+    let n = p.text.len()
+    let at = from
+    while at < n && !p.is_word(at) { at += 1 }
+    while at < n && p.is_word(at) { at += 1 }
+    p.settle(at, true)
+}
+
+pub fn Pad.go(mut p: Pad, to: u64, extend: bool) { p.caret = to; if !extend { p.anchor = to }; p.joins = false }
+
+// ---- typing ----
+
+/// The fence line and its closing one around a line of code.
+priv fn Pad.block(p: Pad, line: u64) -> Option<(u64, u64)> {
+    let open = line
+    while !(p.lines[open].kind is .Fence) { if open == 0 || !(p.lines[open].kind is .Code { .. } | .FenceEnd) { return .None }; open -= 1 }
+    let close = open + 1
+    while !(p.lines[close].kind is .FenceEnd) { close += 1 }
+    .Some((open, close))
+}
+
+priv fn repeat(c: u8, n: u64) -> str { std.text.from_utf8_lossy(Vec.filled<u8>(n, c)) }
+
+pub fn Pad.write(mut p: Pad, text: str) {
+    let (from, to) = (p.low(), p.high())
+    let i = p.line_at(from)
+    if from == to && p.lines[i].kind is .FenceEnd { p.change(from, to, "\n$text", from + 1 + text.len()); return }
+    let start = p.lines[i].at.from
+    // `[]` and a space start a task.
+    if from == to && text == " " && !(p.lines[i].kind is .Code { .. }) {
+        let before = p.text[start..from].clone()
+        let bare = before.trim_start().clone()
+        let indent = before[0..before.len() - bare.len()].clone()
+        if bare == "[]" || bare == "- []" || bare == "* []" || bare == "+ []" {
+            let made = "$indent- [ ] "
+            p.change(start, from, made, start + made.len())
+            return
+        }
+    }
+    if from == to && (text == "`" || text == "~") && p.grow_fence(i, from, text) { return }
+    if p.joins && from == to && p.undo.len() > 0 {
+        let last = p.undo.len() - 1
+        if p.undo[last].at + p.undo[last].put.len() == from {
+            p.undo[last].put.push(text)
+            p.swap(from, to, text)
+            p.caret = from + text.len()
+            p.anchor = p.caret
+            return
+        }
+    }
+    p.change(from, to, text, from + text.len())
+    p.joins = true
+}
+
+/// A line of code that would close its block makes the fences longer instead.
+priv fn Pad.grow_fence(mut p: Pad, line: u64, at: u64, text: str) -> bool {
+    if !(p.lines[line].kind is .Code { .. }) { return false }
+    let (open, close) = p.block(line) ?? return false
+    let row = p.lines[line].at
+    let whole = "${p.text[row.from..at]}$text${p.text[at..row.to]}".trim().clone()
+    for k in 0..whole.len() { if whole.byte(k) != text.byte(0) { return false } }
+    let fence = fence_at(p.text, p.lines[open].at) ?? return false
+    if fence.char != text.byte(0) || whole.len() < fence.len { return false }
+    let more = repeat(fence.char, whole.len() + 1 - fence.len)
+    let from = fence.info - fence.len
+    let end = p.lines[close].at.to
+    let made = "$more${p.text[from..at]}$text${p.text[at..end]}$more"
+    p.change(from, end, made, at + more.len() + text.len())
+    true
+}
+
+pub fn Pad.newline(mut p: Pad) {
+    let (from, to) = (p.low(), p.high())
+    let i = p.line_at(from)
+    let line = p.lines[i].clone()
+    if from != to { p.change(from, to, "\n", from + 1); return }
+    if line.kind is .Text && from == line.at.to && fence_at(p.text, line.at) is .Some(f) {
+        let start = f.info - f.len
+        let indent = p.text[line.at.from..start].clone()
+        let closed = false
+        for k in i + 1..p.lines.len() { if fence_at(p.text, p.lines[k].at) is .Some(o) && o.char == f.char && o.len >= f.len && o.info == p.lines[k].at.to { closed = true } }
+        if !closed { p.change(from, from, "\n$indent\n$indent${repeat(f.char, f.len)}", from + 1 + indent.len()); return }
+    }
+    if line.kind is .Code { .. } {
+        // Code keeps its indent.
+        let end = skip_space(p.text, line.at.from, std.num.min(line.at.to, from))
+        let indent = p.text[line.at.from..end].clone()
+        p.change(from, from, "\n$indent", from + 1 + indent.len())
+        return
+    }
+    let mark: Option<(u64, u64)> = if line.task is .Some(t) { .Some((t.from, t.to)) } else if line.bullet is .Some(b) { .Some((b, b + 1)) } else { .None }
+    if mark is .Some(m) && from >= m.1 {
+        let rest = skip_space(p.text, m.1, line.at.to)
+        if rest == line.at.to { p.change(line.at.from, line.at.to, "", line.at.from); return }
+        let made = "\n${p.text[line.at.from..m.0 + 1]} ${if line.task is .Some(_) { "[ ] " } else { "" }}"
+        p.change(from, from, made, from + made.len())
+        return
+    }
+    p.change(from, from, "\n", from + 1)
+}
+
+/// Takes the fences off a block and keeps what is in it.
+pub fn Pad.unwrap(mut p: Pad, line: u64) {
+    let (open, close) = p.block(line) ?? return
+    let from = p.lines[open].at.from
+    let inside = if close > open + 1 { p.text[p.lines[open + 1].at.from..p.lines[close - 1].at.to].clone() } else { "" }
+    let end = p.lines[close].at.to
+    p.change(from, end, inside, from)
+}
+
+pub fn Pad.set_lang(mut p: Pad, line: u64, lang: str) {
+    let fence = fence_at(p.text, p.lines[line].at) ?? return
+    let end = p.lines[line].at.to
+    let was = p.caret
+    p.change(fence.info, end, lang, if was >= end { was - (end - fence.info) + lang.len() } else { was })
+}
+
+pub fn Pad.toggle_task(mut p: Pad, line: u64) {
+    let .Some(t) = p.lines[line].task else { return }
+    let was = p.caret
+    p.change(t.to - 2, t.to - 1, if p.lines[line].is_done { " " } else { "x" }, was)
+}
+
+pub fn Pad.erase_to(mut p: Pad, to: u64) {
+    if p.anchor != p.caret { p.change(p.low(), p.high(), "", p.low()) }
+    else if to < p.caret { p.change(to, p.caret, "", to) } else { p.change(p.caret, to, "", p.caret) }
+}
+
+pub fn Pad.backspace(mut p: Pad) {
+    let at = p.caret
+    if p.anchor != at { p.erase_to(at); return }
+    if at == 0 { return }
+    let i = p.line_at(at)
+    let line = p.lines[i].clone()
+    if line.task is .Some(t) && at > t.from && at <= t.to + 1 { p.change(t.from, at, "", t.from); return }
+    if at == line.at.from {
+        if line.kind is .Code { first, .. } && first { p.unwrap(i); return }
+        if p.lines[i - 1].kind is .FenceEnd {
+            let (open, close) = p.block(i - 1) ?? return
+            let inside = if close > open + 1 { p.lines[close - 1].at.to - p.lines[open + 1].at.from } else { 0 }
+            p.unwrap(i - 1)
+            p.caret += inside
+            p.anchor = p.caret
+            return
+        }
+    }
+    if line.kind is .FenceEnd { p.unwrap(i); p.caret = p.text.len(); p.anchor = p.caret; return }
+    p.erase_to(std.text.prev_grapheme(p.text, at))
+}
+
+pub fn Pad.delete(mut p: Pad) {
+    let at = p.caret
+    if p.anchor != at { p.erase_to(at); return }
+    if at >= p.text.len() { return }
+    let line = p.lines[p.line_at(at)].clone()
+    if line.task is .Some(t) && at >= t.from && at < t.to { p.change(t.from, t.to, "", t.from); return }
+    if at == line.at.to { let next = p.line_at(at) + 1; if p.lines[next].kind is .Fence | .FenceEnd { return } }
+    p.erase_to(std.text.next_grapheme(p.text, at))
+}
+
+/// Where the target being typed in `[](` or `![](` starts, when the caret is in one.
+pub fn Pad.link_target(p: Pad) -> Option<u64> {
+    let from = p.lines[p.line_at(p.caret)].at.from
+    let at = p.caret
+    while at > from { let c = p.text.byte(at - 1); if c == '(' || c == ')' || is_space(c) { break }; at -= 1 }
+    if at < from + 3 || p.text.byte(at - 1) != '(' || p.text.byte(at - 2) != ']' { return .None }
+    let k = at - 2
+    while k > from && p.text.byte(k - 1) != '[' { if p.text.byte(k - 1) == ']' { return .None }; k -= 1 }
+    if k == from { .None } else { .Some(at) }
+}

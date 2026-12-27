@@ -1,0 +1,174 @@
+namespace nanotes.desktop
+
+priv const SAVE_NS: u64 = 500_000_000
+
+/// Where settings are kept. `NANOTES_CONFIG` points a test at another folder.
+priv fn config_folder() -> str needs { std.sys.Env } { std.sys.Env.var("NANOTES_CONFIG") ?? std.path.join(nako.native.config_root(), "moe.quill.nanotes") }
+
+/// Only the owner may read it, since it holds the sync login.
+priv fn save_private(path: str, text: str) -> bool needs { std.sys.Fs } {
+    // Through a link, so the link stays one.
+    let made = try std.sys.AtomicFile.create(std.sys.Fs.resolve(path) ?? path, 0o600)
+    let f = match move made { .Ok(f) => f, .Err(_) => return false }
+    if (try f.write_all(std.bytes.of_str(text))).is_err() { std.sys.AtomicFile.abort(move f); return false }
+    (try std.sys.AtomicFile.commit(move f)).is_ok()
+}
+
+priv fn read_place() -> Option<nanotes.core.Frame> needs { std.sys.Env, std.sys.Fs } {
+    let raw: Option<str> = try { .Some(std.sys.Fs.read_text(std.path.join(config_folder(), "window-frame.json"))?) } catch { _ => .None }
+    nanotes.core.read_frame(raw?)
+}
+
+/// Where the window is, on desktops that say.
+priv fn place_of(s: State, sh: ui.Window) -> Option<nanotes.core.Frame> needs { ui.WindowHost } {
+    let (x, y) = sh.panel_origin()?
+    .Some(nanotes.core.Frame { x: std.f32.round(x).to_i64(), y: std.f32.round(y).to_i64(), w: std.f32.round(s.w).to_i64(), h: std.f32.round(s.h).to_i64() })
+}
+
+/// Whether enough of it is on a screen to take hold of.
+priv fn is_on_screen(f: nanotes.core.Frame, sh: ui.Window) -> bool needs { ui.WindowHost } {
+    let .Some(d) = sh.window_display() else { return true }
+    let a = d.visible_rect()
+    let wide = std.num.min(f.x.to_f32() + f.w.to_f32(), a.x + a.w) - std.num.max(f.x.to_f32(), a.x)
+    let tall = std.num.min(f.y.to_f32() + f.h.to_f32(), a.y + a.h) - std.num.max(f.y.to_f32(), a.y)
+    wide >= 80.0 && tall >= 80.0
+}
+
+priv fn run(line: Line, asks: std.sync.Channel<Ask>, news: std.sync.Channel<Loaded>, requests: std.sync.Channel<Request>, orders: std.sync.Channel<Order>, heard: std.sync.Channel<News>) -> u8 needs { ui.WindowHost, nako.native.Files, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Stdio } {
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    r.set_quit_policy(.Explicit)
+    r.set_idle_wait_ms(50)
+    let fonts = std.path.join(nako.native.asset_folder("fonts"), "fonts")
+    for (face, file) in [(SANS, "Inter-Regular"), (SANS_MEDIUM, "Inter-Medium"), (SANS_BOLD, "Inter-SemiBold"), (SANS_SLANT, "Inter-Oblique")] { r.font(face, "$fonts/$file.ttf") }
+    let s = State {}
+    let raw: Option<str> = try { .Some(std.sys.Fs.read_text(std.path.join(config_folder(), "settings.json"))?) } catch { _ => .None }
+    s.config = nanotes.core.read_config(raw ?? "{}")
+    match try open_folder(s.config.notes_dir) { .Ok(root) => s.root = root.clone(), .Err(e) => s.problem = e.why.clone() }
+    if s.root.len() > 0 { match try read_note(s.root, s.config.note_path) { .Ok(text) => s.open(s.config.note_path.clone(), text), .Err(e) => s.problem = e.why.clone() } }
+    let kept = nanotes.core.write_config(s.config)
+    let is_ready = false
+    let place = read_place()
+    let start = place ?? nanotes.core.Frame { x: 0, y: 0, w: 560, h: 760 }
+    let first_size = ui.app.Size { w: start.w.to_f32(), h: start.h.to_f32() }
+    let first_spot: Option<ui.app.Point> = if place is .Some(f) { .Some(ui.app.Point { x: f.x.to_f32(), y: f.y.to_f32() }) } else { .None }
+    let looked_at: u64 = 0
+    let was_visible = false
+    loop {
+        let going = r.next(mut s,
+            { s, mut sh =>
+                sh.window_with(ui.app.MAIN, "nanotes", ui.app.WindowSpec { kind: .FloatingPanel { size: first_size, origin: first_spot, min: .Some(ui.app.Size { w: 380.0, h: 480.0 }), focus: .Activating, visible: s.visible } })
+                sh.on_close(.Hide)
+            },
+            { _id, s, mut v => draw(s, mut v) },
+            { _id, mut s, move msg, mut _c => update(mut s, move msg) })
+        if !going { s.save(); let _ = s.sync_turn([]); return 0 }
+        if !r.is_open(ui.app.MAIN) { return 2 }
+        if !is_ready {
+            is_ready = true
+            let _ = r.with_window(ui.app.MAIN) { mut sh =>
+                s.icons = load_icons(mut sh)
+                if place is .Some(f) && !is_on_screen(f, sh) && sh.window_display() is .Some(d) { let a = d.visible_rect(); let _ = sh.set_panel_origin(a.x + 40.0, a.y + 40.0) }
+            }
+            s.settings.rebind = true
+        }
+        if std.mem.replace(mut s.settings.rebind, false) {
+            let ok = true
+            let _ = r.with_window(ui.app.MAIN) { mut sh =>
+                let _ = sh.unregister_hotkey(1)
+                if !s.settings.is_recording { ok = if nanotes.core.read_hotkey(s.config.hotkey) is .Some(k) { sh.register_hotkey(1, k.key, ui.Mods { cmd: k.ctrl, shift: k.shift, opt: k.alt, ctrl: k.super }) } else { false } }
+            }
+            if !ok { std.sys.Stdio.eprintln("nanotes: this desktop didn't take ${s.config.hotkey}. Bind a key to `nanotes --toggle` there instead.") }
+        }
+        s.is_front = r.focused(ui.app.MAIN)
+        while line.next() is .Some(c) { let _ = r.send(mut s, ui.app.MAIN, .Call(c.clone())) { mut s, move msg, mut _c => update(mut s, move msg) } }
+        let shown = s.visible
+        s.come_forward()
+        if s.visible != shown { r.wake_now() }
+        if (s.visible && !was_visible) || std.mem.replace(mut s.refocus, false) { let _ = r.send(mut s, ui.app.MAIN, .Tick) { mut s, move _m, mut c => if !s.settings.is_open { c.focus(if s.is_searching { search_id() } else if s.menu.kind is .Languages { .. } { menu_id() } else { note_id() }) } } }
+        was_visible = s.visible
+        let changed = false
+        if r.find_slot(ui.app.MAIN) is .Some(slot) {
+            if move r.take_slot(slot) is .Some(lw) {
+                defer r.restore_slot(slot, move lw)
+                let size = lw.session.scene.vp()
+                if size.w > 0.0 && size.h > 0.0 && (size.w != s.w || size.h != s.h) { s.w = size.w; s.h = size.h; s.room = 0.0 }
+                let now = std.perf.now_ns()
+                if s.visible && was_visible && now - looked_at > 500_000_000 {
+                    looked_at = now
+                    let here = place_of(s, lw.sh)
+                    if here is .Some(f) && here != place {
+                        place = here
+                        let _ = try std.sys.Fs.write_atomic(std.path.join(config_folder(), "window-frame.json"), std.bytes.of_str(nanotes.core.write_frame(f)))
+                    }
+                }
+                for act in std.mem.replace(mut s.acts, []) { lw.sh.act(act) }
+                if s.visible && std.mem.replace(mut s.raise, .None) is .Some(token) { lw.sh.raise(token) }
+                while news.try_recv() is .Ok(p) { s.take_picture(mut lw.sh, p) }
+                changed = s.turn(mut lw.sh)
+                let said: Vec<News> = []
+                let _ = heard.drain(mut said)
+                if s.sync_turn(said) { changed = true; let _ = s.turn(mut lw.sh); s.place_marks(lw.sh) }
+                for q in std.mem.replace(mut s.sync.requests, []) { let _ = requests.send(q.clone()) }
+                for o in std.mem.replace(mut s.sync.orders, []) { let _ = orders.send(o.clone()) }
+                if changed { s.drop_pictures(mut lw.sh) }
+            }
+        }
+        for ask in std.mem.replace(mut s.asks, []) { let _ = asks.send(ask.clone()) }
+        if s.pad.text != s.saved && std.perf.now_ns() - s.changed_at > SAVE_NS { s.pad.pause(); s.save(); s.changed_at = std.perf.now_ns(); changed = true }
+        if s.note.len() > 0 { s.config.note_path = s.note.clone() }
+        let now = nanotes.core.write_config(s.config)
+        if now != kept {
+            kept = now.clone()
+            let folder = config_folder()
+            let saved: bool = try { std.sys.Fs.make_dir_all(folder)?; save_private(std.path.join(folder, "settings.json"), now) } catch { _ => false }
+            if !saved { s.problem = "Can't save settings"; changed = true }
+        }
+        if changed { r.invalidate_all() }
+    }
+}
+
+/// Runs the window beside the threads that read pictures and open links.
+priv fn serve(line: Line) -> u8 needs { ui.WindowHost, nako.native.Files, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks, http.Tls, http.HostLookup } {
+    let asks: std.sync.Channel<Ask> = std.sync.Channel.new(0)
+    defer std.sync.Channel.release(move asks)
+    let news: std.sync.Channel<Loaded> = std.sync.Channel.new(0)
+    defer std.sync.Channel.release(move news)
+    let requests: std.sync.Channel<Request> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move requests)
+    let orders: std.sync.Channel<Order> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move orders)
+    let heard: std.sync.Channel<News> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move heard)
+    let home = std.sys.home_dir() ?? ""
+    scope {
+        let one = fork { answer(asks, news, home) }
+        let two = fork { answer(asks, news, home) }
+        let three = fork { run_errands(requests, heard) }
+        let four = fork { stay_linked(orders, heard) }
+        let stop = std.tasks.scope_token()
+        let code = run(line, asks, news, requests, orders, heard)
+        asks.close()
+        requests.close()
+        orders.close()
+        stop.cancel()
+        three.join_ok()
+        four.join_ok()
+        one.join_ok()
+        two.join_ok()
+        code
+    }
+}
+
+/// `--toggle` shows or hides the running copy, or starts one. Without it a second start only shows it.
+priv fn start() -> u8 needs { ui.WindowHost, nako.native.Files, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.Unix, std.tasks.Tasks, http.Tls, http.HostLookup } {
+    let folder = config_folder()
+    let opened = try Line.open(folder)
+    match move opened {
+        .Ok(.Some(line)) => { defer line.close(); serve(line) },
+        .Ok(.None) => if call(folder, Call { toggles: std.os.args().contains("--toggle"), token: std.sys.Env.var("XDG_ACTIVATION_TOKEN") ?? "" }) { 0 } else { std.sys.Stdio.eprintln("nanotes: the running copy didn't answer"); 1 },
+        .Err(_) => { std.sys.Stdio.eprintln("nanotes: can't use $folder"); 1 },
+    }
+}
+
+pub fn main() -> u8 { provide { std.Unsafe } { provide { std.sys.Host, http.DnsLookup, std.tasks.PoolTasks, nako.native.Host, nako_tls.Native, nako_tls.C.Live(nako_tls.contexts(false)) } { provide { nako_tls.OpenSsl("") } { start() } } } }

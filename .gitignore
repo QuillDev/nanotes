@@ -5,3 +5,7 @@ dist-web
 .env
 *.log
 .hermes
+
+# Blood
+/blood/.blood/
+/blood/build/

@@ -1,0 +1,225 @@
+/// What syncing with a nanotes server changes, worked out from plain facts. The files are read and written elsewhere.
+namespace nanotes.core
+
+/// A note both sides know. `synced_path` is the server's name for it, and `hash` its text when they last agreed.
+pub struct Tracked { pub path: str, pub synced_path: str, pub rev: u64, pub hash: str, pub pinned: bool = false, pub deleted: bool = false }
+
+/// `.nanotes-sync.json`, shared with the Electron app.
+pub struct Ledger { pub server: str, pub cursor: u64 = 0, pub notes: Map<str, Tracked> = Map.new() }
+
+pub struct Remote { pub id: str, pub path: str, pub content: str, pub hash: str, pub pinned: bool, pub rev: u64, pub deleted: bool }
+
+pub fn hash_of(text: str) -> str { std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(text))) }
+
+/// The address without a trailing slash, or nothing when it isn't one.
+pub fn server_url(raw: str) -> Option<str> {
+    let url = raw.trim().clone()
+    while url.ends_with("/") { url = url[0..url.len() - 1].clone() }
+    if (url.starts_with("http://") && url.len() > 7) || (url.starts_with("https://") && url.len() > 8) { .Some(url) } else { .None }
+}
+
+/// Safe as a file's name.
+pub fn is_note_id(id: str) -> bool { id.len() > 0 && !id.starts_with(".") && !id.contains("/") && !id.contains("\\") && !id.contains("..") && !id.contains(":") }
+
+priv fn flag_in(c: std.json.Cursor, key: str) -> bool { ((try c.opt_bool(key)).ok() ?? .None) ?? false }
+priv fn count_in(c: std.json.Cursor, key: str) -> u64 { ((try c.opt_u64(key)).ok() ?? .None) ?? 0 }
+
+pub fn read_ledger(json: str) -> Option<Ledger> {
+    let c = std.json.Cursor.new(json)
+    let notes = ((try c.opt_field("notes")).ok() ?? .None)?
+    let out = Ledger { server: text_in(c, "serverUrl"), cursor: count_in(c, "cursor") }
+    let at = notes
+    while ((try at.next_field()).ok() ?? .None) is .Some(f) {
+        let v = f.value
+        out.notes.insert(std.text.from_utf8_lossy(f.key_raw), Tracked { path: text_in(v, "path"), synced_path: text_in(v, "syncedPath"), rev: count_in(v, "rev"), hash: text_in(v, "contentHash"), pinned: flag_in(v, "pinned"), deleted: flag_in(v, "deleted") })
+    }
+    .Some(out)
+}
+
+pub fn write_ledger(l: Ledger) -> str {
+    let rows: Vec<str> = []
+    for id in l.notes.keys_view() {
+        let .Some(n) = l.notes.get_view(id) else { continue }
+        rows.push("    ${std.json.encode(id)}: {\n      \"path\": ${std.json.encode(n.path)},\n      \"syncedPath\": ${std.json.encode(n.synced_path)},\n      \"rev\": ${n.rev},\n      \"contentHash\": ${std.json.encode(n.hash)},\n      \"pinned\": ${n.pinned},\n      \"deleted\": ${n.deleted}\n    }")
+    }
+    let notes = if rows.len() == 0 { "{}" } else { "{\n${std.text.join(rows, ",\n")}\n  }" }
+    "{\n  \"serverUrl\": ${std.json.encode(l.server)},\n  \"cursor\": ${l.cursor},\n  \"notes\": $notes\n}"
+}
+
+/// The id of the note in a file.
+pub fn Ledger.id_of(l: Ledger, path: str) -> Option<str> {
+    if path.len() == 0 { return .None }
+    for id in l.notes.keys_view() { if l.notes.get_view(id) is .Some(n) { if !n.deleted && n.path == path { return .Some(id.clone()) } } }
+    .None
+}
+
+priv fn read_remote(c: std.json.Cursor) -> Remote {
+    let gone = ((try c.opt_f64("deletedAt")).ok() ?? .None) is .Some(_)
+    Remote { id: text_in(c, "id"), path: text_in(c, "path"), content: text_in(c, "content"), hash: text_in(c, "contentHash"), pinned: flag_in(c, "pinned"), rev: count_in(c, "rev"), deleted: gone }
+}
+
+/// The server's revision and what changed, or nothing when this isn't its answer.
+pub fn read_changes(json: str) -> Option<(u64, Vec<Remote>)> {
+    let c = std.json.Cursor.new(json)
+    let rev = ((try c.opt_u64("rev")).ok() ?? .None)?
+    let at = ((try c.opt_field("changes")).ok() ?? .None)?
+    let out: Vec<Remote> = []
+    while ((try at.next_elem()).ok() ?? .None) is .Some(one) { out.push(read_remote(one)) }
+    .Some((rev, out))
+}
+
+/// What is on this disk for one change. `was` is the file the note had, and `there` the one its new name has.
+pub struct Local { pub was: Option<str> = .None, pub there: Option<str> = .None }
+
+/// How the window has the note: not at all, open but out of touch with the server, or live. `Dropped` was just deleted here.
+@derive(Copy, Eq)
+pub enum Held { No, Apart, Live, Dropped }
+
+/// What to do on this disk, in this order.
+pub struct Plan {
+    /// Texts to keep in a file of their own first.
+    pub copies: Vec<(str, str)> = []
+    pub trash: Option<str> = .None
+    pub remove: Option<str> = .None
+    pub write: Option<str> = .None
+    /// The saved shared text no longer fits.
+    pub forgets: bool = false
+    pub entry: Option<Tracked> = .None
+    /// Ask for this change again next time.
+    pub waits: bool = false
+}
+
+/// Whether another note has this file.
+priv fn Ledger.is_taken(l: Ledger, path: str, id: str) -> bool {
+    for other in l.notes.keys_view() { if other != id && l.notes.get_view(other) is .Some(n) { if !n.deleted && n.path == path { return true } } }
+    false
+}
+
+/// Unsynced words in a file that is about to be replaced.
+priv fn Ledger.has_own_words(l: Ledger, path: str, id: str, text: str, next: str) -> bool {
+    if text.trim().len() == 0 { return false }
+    let hash = hash_of(text)
+    if hash == next { return false }
+    if l.id_of(path) is .Some(other) && other != id && l.notes.get_view(other) is .Some(n) { return n.hash != hash }
+    true
+}
+
+pub fn Ledger.plan(l: Ledger, r: Remote, at: Local, held: Held) -> Plan {
+    let known = l.notes.lookup(r.id)
+    // Its own push coming back, or a change it has already taken.
+    if known is .Some(k) && (k.rev > r.rev || (k.rev == r.rev && k.pinned == r.pinned && k.synced_path == r.path && k.deleted == r.deleted)) { return Plan {} }
+    let entry = Tracked { path: r.path.clone(), synced_path: r.path.clone(), rev: r.rev, hash: r.hash.clone(), pinned: r.pinned, deleted: r.deleted }
+    if r.deleted {
+        let out = Plan { forgets: true, entry: .Some(entry) }
+        // Edited here since, so it stays and becomes a new note.
+        if known is .Some(k) && !k.deleted && at.was is .Some(text) && hash_of(text) == k.hash && !l.is_taken(k.path, r.id) { out.trash = .Some(k.path.clone()) }
+        return out
+    }
+    if held is .Apart { return Plan { waits: true } }
+    // The live connection hasn't brought this text yet, so it isn't here to count as synced.
+    if held is .Live && r.hash != hash_of(at.was ?? "") && !(known is .Some(k) && k.hash == r.hash) { return Plan { waits: true } }
+    // Deleted here without seeing newer words, so those come back.
+    if held is .Live || (held is .Dropped && known is .Some(k) && k.hash == r.hash) { return Plan { entry: .Some(if known is .Some(k) { Tracked { path: k.path.clone(), ..entry } } else { entry }) } }
+    let out = Plan { entry: .Some(entry) }
+    let moved = false
+    let same = false
+    let kept: Option<str> = .None
+    if known is .Some(k) && !k.deleted && !l.is_taken(k.path, r.id) && at.was is .Some(text) {
+        let hash = hash_of(text)
+        same = hash == r.hash
+        moved = k.path != r.path
+        // Only its name or pin changed there, so what was typed here goes along.
+        if k.hash == r.hash && !same { if !moved { return out }; kept = .Some(text.clone()) }
+        if kept is .None && hash != k.hash && !same && text.trim().len() > 0 { out.copies.push((k.path.clone(), text.clone())) }
+        if moved { out.remove = .Some(k.path.clone()) }
+        if same && !moved { out.forgets = true; return out }
+    }
+    if at.there is .Some(text) && (moved || known is .None || at.was is .None) {
+        if hash_of(text) == r.hash { out.forgets = true; return out }
+        if l.has_own_words(r.path, r.id, text, r.hash) { out.copies.push((r.path.clone(), text.clone())) }
+    }
+    out.write = .Some(kept ?? r.content.clone())
+    out.forgets = true
+    out
+}
+
+/// One note in a push. `path` follows a rename made while it is on its way, and `sent` doesn't.
+pub struct Op { pub id: str, pub base: u64, pub path: str, pub sent: str, pub content: Option<str> = .None, pub pinned: bool = false, pub deleted: bool = false }
+
+/// What the server is missing. `held` are the notes the window sends by itself. `ids` names the new notes.
+pub fn Ledger.ops(l: Ledger, files: Map<str, str>, pinned: Vec<str>, held: Vec<str>, ids: Vec<str>) -> Vec<Op> {
+    let out: Vec<Op> = []
+    let known: Set<str> = Set.new()
+    for id in l.notes.keys_view() {
+        let .Some(n) = l.notes.get_view(id) else { continue }
+        if n.deleted { continue }
+        let _ = known.insert(n.path.clone())
+        let is_held = held.contains(id)
+        let op = Op { id: id.clone(), base: n.rev, path: n.path.clone(), sent: n.path.clone(), pinned: pinned.contains(n.path) }
+        let .Some(text) = files.get_view(n.path) else { if !is_held { op.deleted = true; out.push(op) }; continue }
+        if is_held { if op.pinned != n.pinned { op.sent = ""; out.push(op) }; continue }
+        if hash_of(text) != n.hash || op.pinned != n.pinned || (n.synced_path.len() > 0 && n.synced_path != n.path) { op.content = files.lookup(n.path); out.push(op) }
+    }
+    let next: u64 = 0
+    for path in files.keys_view() {
+        if known.contains(path) || next >= ids.len() { continue }
+        out.push(Op { id: ids[next].clone(), base: 0, path: path.clone(), sent: path.clone(), content: files.lookup(path), pinned: pinned.contains(path) })
+        next += 1
+    }
+    out
+}
+
+pub fn write_push(ops: Vec<Op>) -> str {
+    let rows: Vec<str> = []
+    for o in ops {
+        let row = "{\"id\":${std.json.encode(o.id)},\"baseRev\":${o.base}"
+        if o.sent.len() > 0 { row.push(",\"path\":${std.json.encode(o.sent)}") }
+        if o.content is .Some(text) { row.push(",\"content\":${std.json.encode(text)}") }
+        row.push(if o.deleted { ",\"deleted\":true}" } else { ",\"pinned\":${o.pinned}}" })
+        rows.push(row)
+    }
+    "{\"ops\":[${std.text.join(rows, ",")}]}"
+}
+
+pub struct Pushed { pub rev: u64, pub conflicts: bool = false, pub notes: Vec<Remote> = [] }
+
+pub fn read_pushed(json: str) -> Option<Pushed> {
+    let c = std.json.Cursor.new(json)
+    let out = Pushed { rev: ((try c.opt_u64("rev")).ok() ?? .None)? }
+    let at = ((try c.opt_field("results")).ok() ?? .None)?
+    while ((try at.next_elem()).ok() ?? .None) is .Some(one) {
+        if text_in(one, "status") == "conflict" { out.conflicts = true; continue }
+        if ((try one.opt_field("note")).ok() ?? .None) is .Some(note) { out.notes.push(read_remote(note)) }
+    }
+    .Some(out)
+}
+
+/// Records a note the server took. Returns the file to rename when it chose another name.
+pub fn Ledger.accept(mut l: Ledger, op: Op, r: Remote) -> Option<(str, str)> {
+    let renames = !r.deleted && op.sent.len() > 0 && op.path == op.sent && op.path != r.path
+    let path = if renames || r.deleted { r.path.clone() } else { op.path.clone() }
+    l.notes.insert(r.id.clone(), Tracked { path, synced_path: r.path.clone(), rev: r.rev, hash: r.hash.clone(), pinned: r.pinned, deleted: r.deleted })
+    if renames { .Some((op.path.clone(), r.path.clone())) } else { .None }
+}
+
+/// Keeps a note's id when its first line renames its file.
+pub fn Ledger.rename(mut l: Ledger, from: str, to: str) -> bool {
+    let id = l.id_of(from) ?? return false
+    let n = l.notes.lookup(id) ?? return false
+    n.path = to.clone()
+    l.notes.insert(id, n)
+    true
+}
+
+/// `theirs` with what was typed here since `base` put in.
+pub fn merged(base: str, mine: str, theirs: str) -> str {
+    if mine == base { return theirs.clone() }
+    if theirs == base { return mine.clone() }
+    let (a, b, e) = changed_span(base, mine)
+    let (c, d, f) = changed_span(base, theirs)
+    let put = mine[a..e]
+    if b <= c { return "${theirs[0..a]}$put${theirs[b..]}" }
+    if a >= d { let by = f; return "${theirs[0..a - d + by]}$put${theirs[b - d + by..]}" }
+    // Both changed the same words, so both stay.
+    "${theirs[0..f]}$put${theirs[f..]}"
+}

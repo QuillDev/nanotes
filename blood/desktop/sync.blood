@@ -1,0 +1,547 @@
+/// Syncing: decides when to ask the server, and puts its answers in the notes folder and the window.
+namespace nanotes.desktop
+
+@derive(Copy, Eq)
+pub enum Step { Rest, Pulling, Pushing }
+
+pub struct Pairing { pub code: str, pub url: str, pub poll: str, pub at: u64 }
+
+pub struct Sync {
+    pub requests: Vec<Request> = []
+    pub orders: Vec<Order> = []
+    pub is_linked: bool = false
+    pub is_starting: bool = false
+    pub pairing: Option<Pairing> = .None
+    pub trouble: str = ""
+    pub step: Step = Step.Rest
+    pub marks: Vec<nanotes.core.Mark> = []
+    priv ledger: nanotes.core.Ledger = nanotes.core.Ledger { server: "" }
+    priv root: str = ""
+    /// The server and login in use, and a count of how often they changed.
+    priv login: str = ""
+    priv turn: u64 = 0
+    priv due: Option<u64> = .None
+    priv tries: u64 = 0
+    priv ops: Vec<nanotes.core.Op> = []
+    /// Deleted here and not yet on the server.
+    priv dropped: Vec<str> = []
+    /// Has no note when nothing is live.
+    priv live: nanotes.core.Live = no_live()
+    /// The text both the live note and the window have.
+    priv shared: str = ""
+    /// The server's own copy was seen to match `shared`.
+    priv is_sure: bool = false
+    /// Waiting for that copy. Only one is asked for at a time.
+    priv is_asking: bool = false
+    /// When to ask again after a copy that didn't match.
+    priv ask_from: u64 = 0
+    /// The note's text when it was last the same as the server's.
+    priv base: str = ""
+    priv apart_from: u64 = 0
+    priv note: str = ""
+    priv stood_anchor: u64 = 0
+    priv stood_caret: u64 = 0
+    priv marked_at: u64 = 0
+}
+
+priv const EVERY_NS: u64 = 15_000_000_000
+/// How long to wait for the live connection before syncing the open note like any other.
+priv const PATIENCE_NS: u64 = 10_000_000_000
+priv const ASK_AGAIN_NS: u64 = 2_000_000_000
+priv const LEDGER: str = ".nanotes-sync.json"
+priv const SHARED: str = ".nanotes-yjs"
+
+priv fn no_live() -> nanotes.core.Live { nanotes.core.Live.new("", 1, "", .None, "") }
+
+pub fn default_name() -> str { if std.os.target() is .MacOs { "macOS" } else if std.os.target() is .Windows { "Windows" } else { "Linux" } }
+
+priv fn State.peer_name(s: State) -> str { if s.config.device_name.trim().len() > 0 { s.config.device_name.trim().clone() } else { default_name() } }
+
+pub fn State.syncs(s: State) -> bool { s.config.sync_token.trim().len() > 0 && nanotes.core.server_url(s.config.sync_url) is .Some(_) }
+
+/// Syncs after `wait` nanoseconds, or sooner if already due.
+pub fn State.sync_in(mut s: State, wait: u64) { let at = std.perf.now_ns() + wait; s.sync.due = .Some(if s.sync.due is .Some(d) { std.num.min(d, at) } else { at }) }
+
+priv fn State.ask(mut s: State, errand: Errand, path: str, body: str = "") {
+    let .Some(server) = nanotes.core.server_url(s.config.sync_url) else { return }
+    let token = if errand is .Pair | .Poll { "" } else { s.config.sync_token.trim().clone() }
+    s.sync.requests.push(Request { errand, turn: s.sync.turn, url: "$server$path", token, body: body.clone() })
+}
+
+// ---- files ----
+
+priv fn State.shared_path(s: State, id: str) -> str { std.path.join(std.path.join(s.sync.root, SHARED), "$id.bin") }
+
+priv fn State.forget_shared(s: State, id: str) needs { std.sys.Fs } { if nanotes.core.is_note_id(id) { let _ = try std.sys.Fs.remove(s.shared_path(id)) } }
+
+priv fn State.load_ledger(mut s: State) needs { std.sys.Fs } {
+    let raw: Option<str> = try { .Some(std.sys.Fs.read_text(std.path.join(s.root, LEDGER))?) } catch { _ => .None }
+    s.sync.ledger = nanotes.core.read_ledger(raw ?? "") ?? nanotes.core.Ledger { server: "" }
+    s.sync.root = s.root.clone()
+}
+
+priv fn State.keep_ledger(mut s: State) -> bool needs { std.sys.Fs } {
+    let ok = (try std.sys.Fs.write_atomic(std.path.join(s.sync.root, LEDGER), std.bytes.of_str(nanotes.core.write_ledger(s.sync.ledger)))).is_ok()
+    if !ok { s.sync.trouble = "Can't write to the notes folder" }
+    ok
+}
+
+priv enum Found { Missing, Text(str), Unreadable }
+
+priv fn State.find_file(s: State, path: str) -> Found needs { std.sys.Fs } {
+    let full = std.path.join(s.root, path)
+    if !(std.sys.Fs.exists(full) ?? true) { return .Missing }
+    let text: Option<str> = try { .Some(std.sys.Fs.read_text(full)?) } catch { _ => .None }
+    if text is .Some(t) { .Text(t.clone()) } else { .Unreadable }
+}
+
+/// A name the server may give a file here.
+priv fn is_file_name(path: str) -> bool { path.ends_with(".md") && !path.starts_with(".") && !path.contains("/") && !path.contains("\\") && !path.contains(":") && !path.contains("..") }
+
+/// Every note's text, or nothing when one can't be read. A missing file means a deleted note, so guessing would delete it.
+priv fn State.all_notes(s: State) -> Option<Map<str, str>> needs { std.sys.Fs } {
+    let out: Map<str, str> = Map.new()
+    let files = (try std.sys.Fs.list(s.root)).ok()?
+    for f in files {
+        if f.name.starts_with(".") || !f.name.ends_with(".md") || f.kind is .Dir { continue }
+        match s.find_file(f.name) { .Text(t) => out.insert(f.name.clone(), t.clone()), .Missing | .Unreadable => return .None }
+    }
+    .Some(out)
+}
+
+priv fn State.repin(mut s: State, was: str, now: str, on: bool) {
+    s.config.pinned = [p.clone() for p in s.config.pinned if p != was && p != now]
+    if on { s.config.pinned.push(now.clone()) }
+}
+
+/// Follows a file whose first line changed, or that the server named otherwise.
+pub fn State.moved_file(mut s: State, from: str, to: str) needs { std.sys.Fs } {
+    if from.len() == 0 || from == to { return }
+    if s.sync.root != s.root { return }
+    for op in mut s.sync.ops { if op.path == from { op.path = to.clone() } }
+    if s.sync.ledger.rename(from, to) { let _ = s.keep_ledger() }
+}
+
+/// Notes that a note was deleted here, before its file goes.
+pub fn State.dropping(mut s: State, note: str) needs { std.sys.Fs } {
+    if s.sync.root == s.root && s.sync.ledger.id_of(note) is .Some(id) {
+        if s.sync.live.note == id && s.sync.ledger.notes.lookup(id) is .Some(n) {
+            // What was on show is what was deleted. Anything newer on the server stays.
+            s.tell_typed()
+            let seen = n.clone()
+            seen.hash = nanotes.core.hash_of(s.pad.text)
+            s.sync.ledger.notes.insert(id.clone(), seen)
+            let _ = s.keep_ledger()
+        }
+        s.sync.dropped.push(id.clone())
+    }
+    s.sync_in(0)
+}
+
+// ---- the open note, live ----
+
+priv fn State.open_id(s: State) -> Option<str> { if s.syncs() && s.sync.root == s.root { s.sync.ledger.id_of(s.note) } else { .None } }
+
+/// The text to compare with the server's, when it is known.
+priv fn State.agreed(s: State, id: str) -> Option<str> {
+    let hash = (s.sync.ledger.notes.lookup(id)?).hash
+    if nanotes.core.hash_of(s.saved) == hash { return .Some(s.saved.clone()) }
+    if nanotes.core.hash_of(s.sync.base) == hash { return .Some(s.sync.base.clone()) }
+    .None
+}
+
+priv fn State.held(s: State, id: str) -> nanotes.core.Held needs { std.sys.Fs } {
+    if s.sync.dropped.contains(id) { return .Dropped }
+    if s.open_id() != .Some(id.clone()) { return .No }
+    if s.sync.live.note == id && s.sync.live.is_joined { return .Live }
+    if std.perf.now_ns() - s.sync.apart_from > PATIENCE_NS { return .No }
+    if s.sync.live.note == id || s.agreed(id) is .Some(_) || (std.sys.Fs.exists(s.shared_path(id)) ?? false) { .Apart } else { .No }
+}
+
+/// Saves the shared text, so edits made without a connection still merge.
+priv fn State.keep_live(mut s: State) needs { std.sys.Fs } {
+    if !s.sync.live.is_dirty || !s.sync.live.is_ready || s.sync.dropped.contains(s.sync.live.note) || !nanotes.core.is_note_id(s.sync.live.note) { return }
+    let id = s.sync.live.note.clone()
+    let bytes = s.sync.live.save()
+    let (rev, joined) = (s.sync.live.rev, s.sync.live.is_joined)
+    let done: bool = try { std.sys.Fs.make_dir_all(std.path.join(s.sync.root, SHARED))?; std.sys.Fs.write_atomic(s.shared_path(id), bytes)?; true } catch { _ => false }
+    if !done { s.sync.trouble = "Can't write to the notes folder"; return }
+    s.sync.live.is_dirty = false
+    // Words sent on a dead connection look sent, so only the server's word counts as synced.
+    if !joined || !s.sync.is_sure { return }
+    let n = s.sync.ledger.notes.lookup(id) ?? return
+    n.hash = nanotes.core.hash_of(s.sync.shared)
+    n.synced_path = n.path.clone()
+    if rev is .Some(r) && r > n.rev { n.rev = r }
+    s.sync.ledger.notes.insert(id, n)
+    s.sync.base = s.sync.shared.clone()
+    let _ = s.keep_ledger()
+}
+
+priv fn State.end_live(mut s: State) needs { std.sys.Fs } {
+    s.keep_live()
+    if s.sync.live.note.len() > 0 && s.sync.is_linked { let said = s.sync.live.leave(); s.sync.orders.push(.Say(said)) }
+    s.sync.live = no_live()
+    s.sync.marks = []
+}
+
+/// Puts what was typed in the shared text and sends it.
+priv fn State.tell_typed(mut s: State) {
+    if s.pad.text == s.sync.shared { return }
+    if !s.sync.live.is_ready { return }
+    if s.sync.live.typed(s.pad.text) is .Some(said) { s.sync.orders.push(.Say(said)) }
+    s.sync.shared = s.pad.text.clone()
+    s.sync.is_sure = false
+}
+
+/// Shows text that came from elsewhere.
+priv fn State.take_text(mut s: State, text: str) {
+    if text == s.pad.text { return }
+    s.pad.follow(text)
+    s.menu = Menu {}
+    s.changed_at = std.perf.now_ns()
+}
+
+priv fn State.go_live(mut s: State, id: str) needs { std.sys.Fs, std.sys.Random } {
+    if !nanotes.core.is_note_id(id) || s.sync.dropped.contains(id) || (s.sync.step is .Pushing && s.sync.ops.any({ o => o.id == id })) { return }
+    let r = (try std.sys.Random.bytes(4)).ok() ?? return
+    let client = r[0].to_u64() | (r[1].to_u64() << 8) | (r[2].to_u64() << 16) | (r[3].to_u64() << 24)
+    let saved: Option<Vec<u8>> = (try std.sys.Fs.read(s.shared_path(id))).ok()
+    let l = nanotes.core.Live.new(id, std.num.max(client, 1), s.peer_name(), saved, s.pad.text)
+    if !l.is_ready {
+        // Without shared text, only a note the server has as it is here can join.
+        let .Some(base) = s.agreed(id) else { return }
+        s.sync.base = base
+    }
+    l.stand(s.pad.anchor, s.pad.caret)
+    s.sync.shared = s.pad.text.clone()
+    s.sync.is_sure = false
+    s.sync.is_asking = false
+    s.sync.ask_from = 0
+    s.sync.orders.push(.Say(l.join()))
+    s.sync.live = move l
+}
+
+priv fn State.hear(mut s: State, text: str) {
+    let now = std.perf.now_ns()
+    let on = s.sync.live.note.clone()
+    match nanotes.core.read_word(text) {
+        .Welcome { name } => {
+            s.sync.is_linked = true
+            s.sync.trouble = ""
+            if s.config.device_name.trim().len() == 0 { if name.len() > 0 && !nanotes.core.lower(name).starts_with("nanotes (") { s.config.device_name = name.clone() } }
+            else if name != s.config.device_name.trim() { s.send_name() }
+            if on.len() > 0 { let said = s.sync.live.join(); s.sync.orders.push(.Say(said)) }
+            s.sync_in(0)
+        },
+        .Renamed { name } => { s.config.device_name = name.clone(); s.settings.device = name.clone() },
+        .State { note, update, vector, rev } => {
+            if on.len() == 0 || note != on { return }
+            s.tell_typed()
+            let (base, mine) = (s.sync.base.clone(), s.pad.text.clone())
+            let was_ready = s.sync.live.is_ready
+            let was_joined = s.sync.live.is_joined
+            if !s.sync.live.joined(update, rev) { return }
+            if !was_ready { let _ = s.sync.live.typed(nanotes.core.merged(base, mine, s.sync.live.text())) }
+            if !was_joined && s.sync.live.missing(vector) is .Some(said) { s.sync.orders.push(.Say(said)) }
+            // An answer can be older than the last words, and the server drops updates it finds too large, so only its text counts.
+            s.sync.is_sure = was_joined && nanotes.core.whole_text(update) == .Some(s.sync.live.text())
+            s.sync.is_asking = false
+            s.sync.ask_from = if was_joined { now + ASK_AGAIN_NS } else { now }
+            s.sync.live.renew()
+            let next = s.sync.live.text()
+            s.sync.shared = next.clone()
+            s.take_text(next)
+        },
+        .Change { note, update, rev } => {
+            if on.len() == 0 || note != on { return }
+            s.tell_typed()
+            if !s.sync.live.is_joined || !s.sync.live.changed(update) { return }
+            if rev is .Some(_) { s.sync.live.rev = rev }
+            let next = s.sync.live.text()
+            s.sync.shared = next.clone()
+            s.take_text(next)
+        },
+        .Presence { note, update } => if on.len() > 0 && note == on { s.sync.live.heard(update, now); s.sync.marked_at = 0 },
+        .Note { id, path, rev, pinned, deleted } => {
+            let known = s.sync.ledger.notes.lookup(id)
+            if id == on && !deleted {
+                s.sync.live.rev = .Some(rev)
+                s.sync.live.is_dirty = true
+                if known is .Some(k) && k.pinned == pinned && k.synced_path == path { return }
+            } else if known is .Some(k) && k.rev >= rev { return }
+            s.sync_in(50_000_000)
+        },
+        .Trouble { why, note } => {
+            if note.len() > 0 && note == on && why == "note not found" { s.sync.live = no_live(); s.sync.marks = []; s.sync.apart_from = now; s.sync_in(0) }
+            else if why.contains("token") || why.contains("revoked") { s.sync.trouble = "Sign in again: $why" }
+        },
+        .Other => (),
+    }
+}
+
+// ---- a sync pass ----
+
+priv fn State.stop_pass(mut s: State, why: str) { s.sync.step = .Rest; s.sync.ops = []; s.sync.trouble = why.clone() }
+
+priv fn State.start_pass(mut s: State) needs { std.sys.Fs } {
+    let .Some(server) = nanotes.core.server_url(s.config.sync_url) else { return }
+    s.save()
+    s.keep_live()
+    s.load_ledger()
+    if s.sync.ledger.server != server { s.sync.ledger = nanotes.core.Ledger { server } }
+    s.sync.step = .Pulling
+    s.sync.tries = 0
+    s.ask(.Pull, "/api/sync/changes?since=${s.sync.ledger.cursor}")
+}
+
+/// Does what a plan says. False leaves the change for next time.
+priv fn State.carry_out(mut s: State, p: nanotes.core.Plan, r: nanotes.core.Remote, was: str) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    let .Some(entry) = p.entry else { return !p.waits }
+    for (name, text) in p.copies {
+        let stem = if name.ends_with(".md") { name[0..name.len() - 3].clone() } else { name.clone() }
+        let copy = free_name(s.root, "$stem conflict ${std.time.wall_ns() / 1_000_000_000 % 100_000}", "")
+        if (try save_file(std.path.join(s.root, copy), text)).is_err() { return false }
+    }
+    let is_open = s.note.len() > 0 && (s.note == was || s.note == entry.path)
+    if p.trash is .Some(path) {
+        // Without a trash to go to, it stays and is tried again.
+        if (try delete_note(s.root, path)).is_err() { return false }
+        if s.note == path { s.sync.live = no_live(); s.sync.marks = []; s.open("", "") }
+    }
+    if p.remove is .Some(path) { if (try std.sys.Fs.rename(std.path.join(s.root, path), std.path.join(s.root, entry.path))).is_err() { return false } }
+    if p.write is .Some(text) {
+        if (try save_file(std.path.join(s.root, entry.path), text)).is_err() { return false }
+        if is_open { s.note = entry.path.clone(); s.take_text(text); s.saved = text.clone(); s.sync.base = text.clone() }
+    }
+    if p.forgets {
+        s.forget_shared(r.id)
+        if s.sync.live.note == r.id { s.sync.live = no_live(); s.sync.marks = [] }
+    }
+    if r.deleted || p.write is .Some(_) { s.sync.dropped = [d.clone() for d in s.sync.dropped if d != r.id] }
+    s.repin(was, entry.path, entry.pinned && !entry.deleted)
+    s.sync.ledger.notes.insert(r.id.clone(), entry.clone())
+    true
+}
+
+priv fn State.take_changes(mut s: State, body: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random } {
+    let .Some((rev, changes)) = nanotes.core.read_changes(body) else { s.stop_pass("The server's answer made no sense"); return }
+    s.save()
+    s.keep_live()
+    if s.problem.len() > 0 { s.stop_pass(s.problem.clone()); return }
+    let all_done = true
+    for r in changes {
+        if !nanotes.core.is_note_id(r.id) || (!r.deleted && !is_file_name(r.path)) { continue }
+        let known = s.sync.ledger.notes.lookup(r.id)
+        let was = if known is .Some(k) && !k.deleted { k.path.clone() } else { "" }
+        let at = nanotes.core.Local {}
+        if was.len() > 0 { match s.find_file(was) { .Text(t) => at.was = .Some(t.clone()), .Missing => (), .Unreadable => { all_done = false; continue } } }
+        if is_file_name(r.path) { match s.find_file(r.path) { .Text(t) => at.there = .Some(t.clone()), .Missing => (), .Unreadable => { all_done = false; continue } } }
+        // A pin changed here and not sent yet stays.
+        let pin_here = was.len() > 0 && (known ?? continue).pinned != s.config.pinned.contains(was)
+        let on = s.config.pinned.contains(was)
+        let held = s.held(r.id)
+        let p = s.sync.ledger.plan(r, at, held)
+        let acts = p.entry is .Some(_)
+        if !s.carry_out(p, r, was) { all_done = false; continue }
+        if acts && pin_here && !r.deleted { let path = (s.sync.ledger.notes.lookup(r.id) ?? continue).path; s.repin(path, path, on) }
+    }
+    if all_done { s.sync.ledger.cursor = std.num.max(s.sync.ledger.cursor, rev) }
+    if !s.keep_ledger() { s.sync.step = .Rest; return }
+    s.push()
+}
+
+priv fn new_ids(n: u64) -> Option<Vec<str>> needs { std.sys.Random } {
+    let out: Vec<str> = []
+    for _ in 0..n {
+        let b = (try std.sys.Random.bytes(16)).ok()?
+        b[6] = (b[6] & 15) | 64
+        b[8] = (b[8] & 63) | 128
+        let h = std.enc.hex_str(b)
+        out.push("${h[0..8]}-${h[8..12]}-${h[12..16]}-${h[16..20]}-${h[20..32]}")
+    }
+    .Some(out)
+}
+
+priv fn State.push(mut s: State) needs { std.sys.Fs, std.sys.Random } {
+    let .Some(files) = s.all_notes() else { s.stop_pass("Can't read every note, so nothing was sent"); return }
+    let .Some(ids) = new_ids(files.len()) else { s.stop_pass("No random numbers"); return }
+    let held: Vec<str> = []
+    if s.open_id() is .Some(id) { if s.held(id) is .Live | .Apart { held.push(id.clone()) } }
+    let ops = s.sync.ledger.ops(files, s.config.pinned, held, ids)
+    if ops.len() == 0 { s.stop_pass(""); return }
+    // The server works these edits into its own shared text, so the one here must not add them again.
+    for o in ops {
+        if !(o.content is .Some(_)) { continue }
+        if s.sync.live.note == o.id { s.sync.live = no_live(); s.sync.marks = [] }
+        s.forget_shared(o.id)
+    }
+    s.sync.step = .Pushing
+    s.ask(.Push, "/api/sync/push", nanotes.core.write_push(ops))
+    s.sync.ops = ops
+}
+
+priv fn State.take_pushed(mut s: State, body: str) needs { std.sys.Fs } {
+    let .Some(got) = nanotes.core.read_pushed(body) else { s.stop_pass("The server's answer made no sense"); return }
+    let ops = std.mem.replace(mut s.sync.ops, [])
+    for r in got.notes {
+        let i: u64 = 0
+        while i < ops.len() && ops[i].id != r.id { i += 1 }
+        if i == ops.len() { continue }
+        let op = ops[i].clone()
+        if op.deleted { s.sync.dropped = [d.clone() for d in s.sync.dropped if d != r.id]; s.forget_shared(r.id) }
+        if op.content is .Some(text) && s.note == op.path { s.sync.base = text.clone() }
+        if s.sync.ledger.accept(op, r) is .Some((from, to)) {
+            let there = std.path.join(s.root, to)
+            let ok = is_file_name(to) && !(std.sys.Fs.exists(there) ?? true) && (try std.sys.Fs.rename(std.path.join(s.root, from), there)).is_ok()
+            if ok {
+                if s.config.pinned.contains(from) { s.repin(from, to, true) }
+                if s.note == from { s.note = to.clone() }
+            } else { let _ = s.sync.ledger.rename(to, from) }
+        }
+    }
+    let _ = s.keep_ledger()
+    if got.conflicts && s.sync.tries == 0 {
+        s.sync.tries = 1
+        s.sync.step = .Pulling
+        s.ask(.Pull, "/api/sync/changes?since=${s.sync.ledger.cursor}")
+    } else { s.stop_pass("") }
+}
+
+// ---- signing in ----
+
+/// Uses the address typed in settings. A login is only good for the server that gave it.
+pub fn State.take_server(mut s: State) {
+    let url = s.settings.server.trim().clone()
+    if url == s.config.sync_url { return }
+    if nanotes.core.server_url(url) != nanotes.core.server_url(s.config.sync_url) { s.config.sync_token = ""; s.sync.pairing = .None }
+    s.config.sync_url = url
+}
+
+pub fn State.take_name(mut s: State) {
+    let name: str = ""
+    let n: u64 = 0
+    for c in s.settings.device.trim().chars() { if n < 80 { std.text.push_scalar(mut name, c) }; n += 1 }
+    if name == s.config.device_name { return }
+    s.config.device_name = name
+    s.send_name()
+}
+
+priv fn State.send_name(mut s: State) {
+    if s.syncs() { s.ask(.Name, "/api/device", "{\"name\":${std.json.encode(s.peer_name())}}") }
+    let name = s.peer_name()
+    s.sync.live.rename(name)
+}
+
+pub fn State.sign_in(mut s: State) needs { std.sys.Fs } {
+    s.take_server()
+    s.take_name()
+    if nanotes.core.server_url(s.config.sync_url) is .None { s.sync.trouble = "Enter a server URL that starts with https://"; return }
+    let host = (try std.sys.Fs.read_text("/proc/sys/kernel/hostname")).ok() ?? ""
+    let name = if s.config.device_name.len() > 0 { s.config.device_name.clone() } else if host.trim().len() > 0 { "nanotes (${default_name()} · ${host.trim()})" } else { "nanotes (${default_name()})" }
+    s.sync.trouble = ""
+    s.sync.pairing = .None
+    s.sync.is_starting = true
+    s.ask(.Pair, "/api/device/start", "{\"deviceName\":${std.json.encode(name)}}")
+}
+
+priv fn text_of(c: std.json.Cursor, key: str) -> str { ((try c.opt_str(key)).ok() ?? .None) ?? "" }
+
+priv fn State.answered(mut s: State, errand: Errand, status: u64, body: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random } {
+    let ok = status >= 200 && status < 300
+    let away = if status == 0 { "Can't reach the server" } else if status == 401 { "Sign in again" } else { "The server answered $status" }
+    let c = std.json.Cursor.new(body)
+    match errand {
+        .Pull => if ok { s.take_changes(body) } else { s.stop_pass(away) },
+        .Push => if ok { s.take_pushed(body) } else { s.stop_pass(away) },
+        .Pair => {
+            if !s.sync.is_starting { return }
+            s.sync.is_starting = false
+            let p = Pairing { code: text_of(c, "code"), url: text_of(c, "verificationUrl"), poll: text_of(c, "pollToken"), at: std.perf.now_ns() }
+            if !ok || p.poll.len() == 0 || !nanotes.core.is_web(p.url) { s.sync.trouble = away; return }
+            s.asks.push(.Open(p.url.clone()))
+            s.sync.pairing = .Some(p)
+        },
+        .Poll => {
+            if s.sync.pairing is .None { return }
+            if status == 410 || text_of(c, "status") == "expired" { s.sync.pairing = .None; s.sync.trouble = "Sign-in expired, try again" }
+            else if ok && text_of(c, "status") == "approved" && text_of(c, "token").len() > 0 { s.sync.pairing = .None; s.config.sync_token = text_of(c, "token"); s.sync.trouble = "" }
+        },
+        .Name => if !ok { s.sync.trouble = "Can't rename this device" },
+    }
+}
+
+// ---- each turn ----
+
+/// Follows the settings, the open note and the clock. Returns whether to draw again.
+pub fn State.sync_turn(mut s: State, news: Vec<News>) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random } {
+    let now = std.perf.now_ns()
+    if s.root.len() == 0 { return false }
+    if s.sync.root != s.root { s.end_live(); s.sync.dropped = []; s.load_ledger(); s.sync.login = "" }
+    let login = if s.syncs() { "${s.config.sync_url}\n${s.config.sync_token}\n${s.root}" } else { "" }
+    if login != s.sync.login {
+        s.end_live()
+        s.sync.login = login.clone()
+        s.sync.turn += 1
+        s.sync.step = .Rest
+        s.sync.ops = []
+        s.sync.is_linked = false
+        s.sync.apart_from = now
+        s.sync.due = .None
+        if login.len() > 0 {
+            let server = nanotes.core.server_url(s.config.sync_url) ?? return true
+            s.sync.orders.push(.Dial { turn: s.sync.turn, url: "ws${server[4..]}/api/ws", token: s.config.sync_token.trim().clone() })
+            s.sync_in(0)
+        } else { s.sync.orders.push(.Hang) }
+    }
+    // Another note may be open by now. What comes in below must not mix the two.
+    if s.sync.live.note.len() > 0 && s.open_id() != .Some(s.sync.live.note.clone()) { s.end_live() }
+    let changed = false
+    for n in news {
+        match n {
+            .Answer { errand, turn, status, body } => if turn == s.sync.turn { s.answered(errand, status, body); changed = true },
+            .Said { turn, text } => if turn == s.sync.turn { s.hear(text); changed = true },
+            .Down { turn, refused } => if turn == s.sync.turn {
+                if s.sync.is_linked { s.sync.apart_from = now }
+                s.sync.is_linked = false
+                s.sync.marks = []
+                s.sync.live.parted()
+                s.sync.is_asking = false
+                if refused { s.sync.trouble = "Sign in again" }
+                changed = true
+            },
+        }
+    }
+    // Answers above may have noted a later time.
+    now = std.perf.now_ns()
+    if s.sync.pairing is .Some(p) && now - p.at > 2_000_000_000 {
+        let body = "{\"pollToken\":${std.json.encode(p.poll)}}"
+        s.sync.pairing = .Some(Pairing { code: p.code.clone(), url: p.url.clone(), poll: p.poll.clone(), at: now })
+        s.ask(.Poll, "/api/device/poll", body)
+    }
+    if login.len() == 0 { return changed }
+    let want = s.open_id() ?? ""
+    let on = s.sync.live.note.clone()
+    if on.len() > 0 && on != want { s.end_live(); on = "" }
+    if s.sync.note != want { s.sync.note = want.clone(); s.sync.apart_from = now }
+    if on.len() == 0 && want.len() > 0 && s.sync.is_linked { s.go_live(want) }
+    s.tell_typed()
+    if s.pad.text == s.saved {
+        s.keep_live()
+        if s.sync.live.is_joined && !s.sync.is_sure && !s.sync.is_asking && now >= s.sync.ask_from { s.sync.is_asking = true; let said = s.sync.live.ask(); s.sync.orders.push(.Say(said)) }
+    }
+    if s.sync.live.note.len() > 0 {
+        let before = s.sync.live.cursor_text()
+        if s.is_focused && (s.pad.anchor != s.sync.stood_anchor || s.pad.caret != s.sync.stood_caret) { s.sync.live.stand(s.pad.anchor, s.pad.caret); s.sync.stood_anchor = s.pad.anchor; s.sync.stood_caret = s.pad.caret }
+        let moved = s.sync.live.cursor_text() != before
+        if s.sync.live.presence(moved, now) is .Some(said) { s.sync.orders.push(.Say(said)) }
+        if now - s.sync.marked_at > 1_000_000_000 || changed {
+            let had = s.sync.marks.len()
+            s.sync.marks = if s.sync.live.is_joined { s.sync.live.marks(now) } else { [] }
+            s.sync.marked_at = now
+            if had != s.sync.marks.len() { changed = true }
+        }
+    }
+    if s.sync.step is .Rest && s.sync.due is .Some(at) && now >= at { s.sync.due = .Some(now + EVERY_NS); s.start_pass(); changed = true }
+    changed
+}

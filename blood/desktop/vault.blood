@@ -1,0 +1,121 @@
+/// The notes folder: one Markdown file per note, named after its first line.
+namespace nanotes.desktop
+
+pub struct Entry { pub path: str, pub title: str, pub modified: i64 }
+
+pub struct Trouble { pub why: str }
+
+priv const MOST: u64 = 10
+
+/// `~` in front of a path is `home`.
+pub fn in_home(path: str, home: str) -> str {
+    if path == "~" { return home.clone() }
+    if path.starts_with("~/") || path.starts_with("~\\") { return std.path.join(home, path[2..].clone()) }
+    path.clone()
+}
+
+pub fn expand_home(path: str) -> str needs { std.sys.Env } { in_home(path, std.sys.home_dir() ?? return path.clone()) }
+
+pub fn open_folder(dir: str) -> str needs { std.sys.Env, std.sys.Fs } fails { Trouble } {
+    let root = expand_home(dir)
+    if (try std.sys.Fs.make_dir_all(root)) is .Err(_) { fail Trouble { why: "Can't open $root" } }
+    root
+}
+
+/// The file for a note, which can't be outside the folder.
+priv fn place(root: str, note: str) -> str fails { Trouble } {
+    if note.starts_with("/") || note.contains("..") || note.contains("\\") || note.contains(":") { fail Trouble { why: "That note is outside the folder" } }
+    std.path.join(root, note)
+}
+
+priv fn is_there(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? true }
+
+pub fn read_note(root: str, note: str) -> str needs { std.sys.Fs } fails { Trouble } {
+    let path = place(root, note)?
+    if !is_there(path) { save_file(path, "# Untitled\n\n")? }
+    let text: Option<str> = try { .Some(std.sys.Fs.read_text(path)?) } catch { _ => .None }
+    text ?? fail Trouble { why: "Can't read $note" }
+}
+
+pub fn save_file(path: str, text: str) needs { std.sys.Fs } fails { Trouble } {
+    // Through a link, so the link stays one.
+    let real = std.sys.Fs.resolve(path) ?? path
+    if (try std.sys.Fs.write_atomic(real, std.bytes.of_str(text))) is .Err(_) { fail Trouble { why: "Can't save $path" } }
+}
+
+priv fn same_file(a: str, b: str) -> bool needs { std.sys.Fs } {
+    let one = (try std.sys.Fs.stat(a)).ok() ?? return false
+    let two = (try std.sys.Fs.stat(b)).ok() ?? return false
+    one.kind is .File && one.inode != 0 && one.inode == two.inode && one.inode_hi == two.inode_hi && one.dev == two.dev && one.nlink == 1
+}
+
+/// A free name for `title`. A note may keep the name it has.
+pub fn free_name(root: str, title: str, now: str) -> str needs { std.sys.Fs } {
+    let stem = nanotes.core.file_stem(title)
+    let tries: u64 = 0
+    loop {
+        let name = nanotes.core.file_name(stem, tries)
+        if name == now || !is_there(std.path.join(root, name)) { return name }
+        // The same file under another case, on a disk that ignores case.
+        if now.len() > 0 && same_file(std.path.join(root, name), std.path.join(root, now)) { return name }
+        tries += 1
+    }
+}
+
+/// Saves a note and renames its file when the first line changed. `note` is empty for a new one. Returns its name.
+pub fn write_note(root: str, note: str, text: str) -> str needs { std.sys.Fs } fails { Trouble } {
+    let was = if note.len() > 0 { place(root, note)? } else { "" }
+    let name = free_name(root, nanotes.core.title_of(text), note)
+    if note.len() > 0 && name != note && is_there(was) {
+        save_file(was, text)?
+        if (try std.sys.Fs.rename(was, std.path.join(root, name))) is .Err(_) { fail Trouble { why: "Can't rename $note" } }
+    } else { save_file(std.path.join(root, name), text)? }
+    name
+}
+
+/// Moves a note to the system trash.
+pub fn delete_note(root: str, note: str) needs { std.sys.Fs, std.sys.Process } fails { Trouble } {
+    let path = place(root, note)?
+    if !is_there(path) { return }
+    let command = std.sys.Command { args: ["trash", "--", path.clone()], ..std.sys.command("gio") }
+    let done: bool = try { let _ = std.sys.Process.run(command)?; true } catch { _ => false }
+    if !done { fail Trouble { why: "Can't move $note to the trash" } }
+}
+
+/// The newest notes, or the best matches for `query`.
+pub fn list_notes(root: str, query: str) -> Vec<Entry> needs { std.sys.Fs } {
+    let found: Vec<(f64, Entry)> = []
+    for file in std.sys.Fs.list(root) ?? [] {
+        if file.name.starts_with(".") || !file.name.ends_with(".md") || file.kind is .Dir { continue }
+        let path = std.path.join(root, file.name)
+        let text: Option<str> = try { .Some(std.sys.Fs.read_text(path)?) } catch { _ => .None }
+        let .Some(body) = text else { continue }
+        let title = nanotes.core.title_of(body)
+        let score = nanotes.core.fuzzy_score(query, "$title ${file.name} $body") ?? continue
+        let modified: i64 = if (try std.sys.Fs.stat(path)).ok() is .Some(st) { st.modified.ns } else { 0 }
+        found.push((score, Entry { path: file.name.clone(), title, modified }))
+    }
+    found.sort_by { a, b => if a.0 != b.0 { if a.0 > b.0 { .Less } else { .Greater } } else { b.1.modified.cmp(a.1.modified) } }
+    [f.1.clone() for f in found[0..std.num.min(found.len(), MOST)]]
+}
+
+pub struct Suggestion { pub value: str, pub label: str, pub is_dir: bool }
+
+/// Completions for a path being typed, folders first.
+pub fn suggest_paths(typed: str, only_folders: bool) -> Vec<Suggestion> needs { std.sys.Env, std.sys.Fs } {
+    if !(typed.starts_with("/") || typed.starts_with("~/") || typed.starts_with("./") || typed.starts_with("../")) { return [] }
+    let cut = typed.len()
+    while typed.byte(cut - 1) != '/' { cut -= 1 }
+    let base = typed[0..cut].clone()
+    let start = nanotes.core.lower(typed[cut..].clone())
+    let folders: Vec<Suggestion> = []
+    let files: Vec<Suggestion> = []
+    let root = expand_home(base)
+    for e in std.sys.Fs.list(root) ?? [] {
+        if (e.name.starts_with(".") && !start.starts_with(".")) || !nanotes.core.lower(e.name).starts_with(start) { continue }
+        let is_dir = e.kind is .Dir || (e.kind is .Symlink && (try std.sys.Fs.list(std.path.join(root, e.name))).is_ok())
+        if is_dir { folders.push(Suggestion { value: "$base${e.name}/", label: e.name.clone(), is_dir }) } else if !only_folders { files.push(Suggestion { value: "$base${e.name}", label: e.name.clone(), is_dir }) }
+    }
+    folders.append_move(move files)
+    [s.clone() for s in folders[0..std.num.min(folders.len(), 12)]]
+}
