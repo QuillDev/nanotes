@@ -1,0 +1,15 @@
+/// Clang emits this call for @available. The Linux cross compiler has no Apple runtime archive.
+namespace nanotes.macos
+
+priv extern service Availability {
+    @target(os: "macos") fn check(count: u32, @ptr versions: [u32]) -> u8 = "_availability_version_check";
+}
+
+@target(os: "macos")
+@export("__isPlatformVersionAtLeast")
+pub fn version_at_least(platform: u32, major: u32, minor: u32, patch: u32) -> i32 {
+    provide { Availability } {
+        let version = ((major & 0xffff) << 16) | ((minor & 0xff) << 8) | (patch & 0xff)
+        Availability.check(1, [platform, version]).to_i32()
+    }
+}

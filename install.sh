@@ -86,14 +86,7 @@ APP_DIR="$DATA_DIR/nanotes"
 mkdir -p "$INSTALL_DIR" "$DATA_DIR/applications" "$DATA_DIR/icons/hicolor/512x512/apps"
 rm -rf "$APP_DIR"
 cp -R "$TMP_DIR/nanotes" "$APP_DIR"
-# Electron's sandbox helper needs root or unrestricted user namespaces (Ubuntu 24+ restricts
-# them), so this per-user copy starts without it. The .deb package keeps the sandbox.
-rm -f "$INSTALL_DIR/nanotes"
-cat > "$INSTALL_DIR/nanotes" <<EOF
-#!/bin/sh
-exec "$APP_DIR/nanotes" --no-sandbox "\$@"
-EOF
-chmod 0755 "$INSTALL_DIR/nanotes"
+ln -sf "$APP_DIR/nanotes" "$INSTALL_DIR/nanotes"
 
 if [ -f "$TMP_DIR/nanotes.png" ]; then
   install -m 0644 "$TMP_DIR/nanotes.png" "$DATA_DIR/icons/hicolor/512x512/apps/nanotes.png"

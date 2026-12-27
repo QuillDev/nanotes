@@ -7,6 +7,7 @@ val appVersion = Regex(""""version"\s*:\s*"(\d+)\.(\d+)\.(\d+)""")
     ?.destructured
     ?: error("package.json has no x.y.z version")
 val (major, minor, patch) = appVersion
+val keystorePath = providers.environmentVariable("NANOTES_ANDROID_KEYSTORE").orNull
 
 android {
     namespace = "moe.quill.nanotes"
@@ -21,7 +22,20 @@ android {
         ndk { abiFilters += "arm64-v8a" }
     }
 
+    // The same key as every earlier release, so installs update in place.
+    signingConfigs {
+        if (keystorePath != null) {
+            create("release") {
+                storeFile = file(keystorePath)
+                storePassword = providers.environmentVariable("NANOTES_ANDROID_KEYSTORE_PASSWORD").get()
+                keyAlias = "nanotes"
+                keyPassword = providers.environmentVariable("NANOTES_ANDROID_KEYSTORE_PASSWORD").get()
+            }
+        }
+    }
+
     buildTypes {
+        release { signingConfig = signingConfigs.findByName("release") }
         debug { applicationIdSuffix = ".blood" }
     }
 

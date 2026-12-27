@@ -12,6 +12,9 @@ Package {
         Dep { name: "nako.native", allow_ffi: true }
         Dep { name: "nako_tls", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "http.tls", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "nanotes.macos", allow_ffi: true }
+        Dep { name: "nanotes.windows", allow_ffi: true }
         Dep { name: "syntax", source: .Blood }
         Dep { name: "image", source: .Blood }
         Dep { name: "svg", source: .Blood }

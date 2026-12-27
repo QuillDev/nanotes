@@ -5,7 +5,7 @@ namespace nanotes.android
 pub fn run(env: u64, class: u64) {
     provide { std.Unsafe } {
         provide { std.sys.Host, Setting, http.DnsLookup, std.tasks.PoolTasks, android_view.Bridge, nako.native.Window, nako.native.Files, nako_tls.Native, nako_tls.C.Live(nako_tls.contexts(true)) } {
-            provide { nako_tls.OpenSsl(""), OnPhone } { android_view.run(env, class) { take_folders(); let _ = nanotes.desktop.start() } }
+            provide { nako_tls.OpenSsl(""), OnPhone, nanotes.macos.Bundle } { android_view.run(env, class) { take_folders(); let _ = nanotes.desktop.start() } }
         }
     }
 }

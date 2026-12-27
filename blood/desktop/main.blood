@@ -3,7 +3,30 @@ namespace nanotes.desktop
 priv const SAVE_NS: u64 = 500_000_000
 
 /// Where settings are kept. `NANOTES_CONFIG` points a test at another folder.
-priv fn config_folder() -> str needs { std.sys.Env } { std.sys.Env.var("NANOTES_CONFIG") ?? std.path.join(nako.native.config_root(), "moe.quill.nanotes") }
+priv fn config_folder() -> str needs { std.sys.Env } { std.sys.Env.var("NANOTES_CONFIG") ?? std.path.join(settings_root(), "moe.quill.nanotes") }
+
+/// Where the Electron app kept its settings, so an update finds them.
+priv fn settings_root() -> str needs { std.sys.Env } {
+    match std.os.target() {
+        .MacOs => std.path.join(std.sys.home_dir() ?? ".", "Library/Application Support"),
+        .Windows => std.sys.Env.var_non_empty("APPDATA") ?? nako.native.config_root(),
+        _ => nako.native.config_root(),
+    }
+}
+
+/// The fonts come beside the program, in the Mac bundle, or inside the Windows program.
+priv fn font_folder() -> str needs { std.sys.Env, std.sys.Fs, nako.native.Files, nanotes.macos.Bundle } {
+    if std.sys.Env.var("NANOTES_FONTS") is .Some(given) { return given }
+    if nanotes.macos.resources() is .Some(folder) { return std.path.join(folder, "fonts") }
+    let folder = std.path.join(nako.native.asset_folder(config_folder()), "fonts")
+    if nako.native.embedded_assets() {
+        let _ = try std.sys.Fs.make_dir_all(folder)
+        for name in ["Inter-Regular.ttf", "Inter-Medium.ttf", "Inter-SemiBold.ttf", "Inter-Oblique.ttf", "Inter-LICENSE.txt"] {
+            if nako.native.built_in(name) is .Some(bytes) { let _ = try std.sys.Fs.write_atomic(std.path.join(folder, name), bytes) }
+        }
+    }
+    folder
+}
 
 /// Only the owner may read it, since it holds the sync login.
 priv fn save_private(path: str, text: str) -> bool needs { std.sys.Fs } {
@@ -34,12 +57,12 @@ priv fn is_on_screen(f: nanotes.core.Frame, sh: ui.Window) -> bool needs { ui.Wi
     wide >= 80.0 && tall >= 80.0
 }
 
-priv fn run(line: Line, asks: std.sync.Channel<Ask>, news: std.sync.Channel<Loaded>, requests: std.sync.Channel<Request>, orders: std.sync.Channel<Order>, heard: std.sync.Channel<News>) -> u8 needs { ui.WindowHost, nako.native.Files, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Stdio, Phone } {
+priv fn run(line: Line, asks: std.sync.Channel<Ask>, news: std.sync.Channel<Loaded>, requests: std.sync.Channel<Request>, orders: std.sync.Channel<Order>, heard: std.sync.Channel<News>) -> u8 needs { ui.WindowHost, nako.native.Files, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Stdio, nanotes.macos.Bundle, Phone } {
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
     defer r.close()
     r.set_quit_policy(.Explicit)
     r.set_idle_wait_ms(50)
-    let fonts = std.sys.Env.var("NANOTES_FONTS") ?? std.path.join(nako.native.asset_folder("fonts"), "fonts")
+    let fonts = font_folder()
     for (face, file) in [(SANS, "Inter-Regular"), (SANS_MEDIUM, "Inter-Medium"), (SANS_BOLD, "Inter-SemiBold"), (SANS_SLANT, "Inter-Oblique")] { r.font(face, "$fonts/$file.ttf") }
     let s = State { is_phone: Phone.here() }
     let raw: Option<str> = try { .Some(std.sys.Fs.read_text(std.path.join(config_folder(), "settings.json"))?) } catch { _ => .None }
@@ -158,7 +181,7 @@ pub fn State.save_soon(mut s: State) -> bool needs { std.sys.Fs } {
 }
 
 /// Runs the window beside the threads that read pictures and open links.
-priv fn serve(line: Line) -> u8 needs { ui.WindowHost, nako.native.Files, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks, http.Tls, http.HostLookup, Phone } {
+priv fn serve(line: Line) -> u8 needs { ui.WindowHost, nako.native.Files, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks, http.Tls, http.HostLookup, nanotes.macos.Bundle, Phone } {
     let asks: std.sync.Channel<Ask> = std.sync.Channel.new(0)
     defer std.sync.Channel.release(move asks)
     let news: std.sync.Channel<Loaded> = std.sync.Channel.new(0)
@@ -190,7 +213,7 @@ priv fn serve(line: Line) -> u8 needs { ui.WindowHost, nako.native.Files, std.sy
 }
 
 /// `--toggle` shows or hides the running copy, or starts one. Without it a second start only shows it.
-pub fn start() -> u8 needs { ui.WindowHost, nako.native.Files, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.Unix, std.tasks.Tasks, http.Tls, http.HostLookup, Phone } {
+pub fn start() -> u8 needs { ui.WindowHost, nako.native.Files, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.Unix, std.tasks.Tasks, http.Tls, http.HostLookup, nanotes.macos.Bundle, Phone } {
     let folder = config_folder()
     let opened = try Line.open(folder)
     match move opened {
@@ -200,4 +223,7 @@ pub fn start() -> u8 needs { ui.WindowHost, nako.native.Files, std.sys.Clock, st
     }
 }
 
-pub fn main() -> u8 { provide { std.Unsafe } { provide { std.sys.Host, http.DnsLookup, std.tasks.PoolTasks, nako.native.Host, nako_tls.Native, nako_tls.C.Live(nako_tls.contexts(false)) } { provide { nako_tls.OpenSsl(""), Phone.Absent } { start() } } } }
+pub fn main() -> u8 { provide { std.Unsafe } { provide { std.sys.Host, http.DnsLookup, std.tasks.PoolTasks, nako.native.Host, nanotes.macos.Bundle, nako_tls.Native, nako_tls.C.Live(nako_tls.contexts(false)) } { provide { Phone.Absent } {
+    // Windows checks certificates against its own store.
+    if std.os.target() is .Windows { provide { http.tls.Live } { start() } } else { provide { nako_tls.OpenSsl("") } { start() } }
+} } } }

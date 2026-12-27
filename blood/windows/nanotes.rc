@@ -1,0 +1,6 @@
+1 ICON "../../desktop/icons/icon.ico"
+INTER-REGULAR.TTF RCDATA "../desktop/fonts/Inter-Regular.ttf"
+INTER-MEDIUM.TTF RCDATA "../desktop/fonts/Inter-Medium.ttf"
+INTER-SEMIBOLD.TTF RCDATA "../desktop/fonts/Inter-SemiBold.ttf"
+INTER-OBLIQUE.TTF RCDATA "../desktop/fonts/Inter-Oblique.ttf"
+INTER-LICENSE.TXT RCDATA "../desktop/fonts/Inter-LICENSE.txt"
