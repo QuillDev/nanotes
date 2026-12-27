@@ -1,0 +1,25 @@
+/// Carries the shared app's requests to the activity and back.
+namespace nanotes.android
+
+/// Messages are a word, a line break and a value.
+layer OnPhone: nanotes.desktop.Phone needs { std.Unsafe, android_view.Bridge } {
+    fn here() -> bool { true }
+    fn tell(what: str, value: str) { let _ = android_view.send(std.bytes.of_str("$what\n$value")) }
+    fn hear() -> Option<str> { if android_view.receive() is .Some(bytes) { .Some(std.text.from_utf8_lossy(bytes)) } else { .None } }
+}
+
+extern service Setting { fn set(name: std.ffi.CStr, value: std.ffi.CStr, replaces: i32) -> i32 = "setenv"; }
+
+/// Takes the activity's first message, a `NAME=value` on each line. An emulator that translates this
+/// library keeps its own environment, so the activity can't set these itself.
+fn take_folders() needs { std.Unsafe, android_view.Bridge, Setting } {
+    let .Some(bytes) = android_view.receive() else { return }
+    for line in std.text.from_utf8_lossy(bytes).split("\n") {
+        let at = (try line.find("=")).ok() ?? continue
+        provide { std.mem.Arena } {
+            let name = std.ffi.CStr.from_str(line[0..at]) ?? continue
+            let value = std.ffi.CStr.from_str(line[at + 1..]) ?? continue
+            let _ = Setting.set(name, value, 1)
+        }
+    }
+}

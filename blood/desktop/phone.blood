@@ -1,0 +1,30 @@
+/// What the app asks of a phone, and what the phone tells it. Only the window's own thread may call this.
+namespace nanotes.desktop
+
+pub service Phone {
+    fn here() -> bool;
+    /// `open` and an address, or `leave` to go to the home screen.
+    fn tell(what: str, value: str);
+    /// `back` or `pause`, without waiting for one.
+    fn hear() -> Option<str>;
+}
+
+pub layer Phone.Absent: Phone {
+    fn here() -> bool { false }
+    fn tell(_what: str, _value: str) {}
+    fn hear() -> Option<str> { .None }
+}
+
+/// Closes whatever is over the note. False when nothing is.
+priv fn State.go_back(mut s: State) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if !s.settings.is_open && !s.is_searching && !s.menu.is_open() { return false }
+    update(mut s, .Escape)
+    true
+}
+
+pub fn State.hear_phone(mut s: State) needs { Phone, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    while Phone.hear() is .Some(said) {
+        if said == "pause" { s.save() }
+        if said == "back" && !s.go_back() { s.save(); Phone.tell("leave", "") }
+    }
+}
