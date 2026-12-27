@@ -1,0 +1,13 @@
+namespace nanotes.macos
+
+pub shareable extern service Bundle {
+    @target(os: "macos") priv fn find(mut into: [u8]) -> i64 = "nanotes_macos_resources";
+}
+
+/// The bundle's resources folder, when this runs from one.
+pub fn resources() -> Option<str> needs { Bundle } {
+    if !(std.os.target() is .MacOs) { return .None }
+    let into: Vec<u8> = Vec.filled(4096, 0)
+    let n = Bundle.find(mut into)
+    if n > 0 { .Some(std.text.from_utf8_lossy(into.view_of()[0..n.to_u64()])) } else { .None }
+}

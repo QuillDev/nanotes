@@ -1,15 +1,11 @@
 name: Release
 
 on:
-  push:
-    tags:
-      - 'v*'
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Existing release tag to build and attach assets to (e.g. v0.3.4). Leave empty for build-only.'
-        required: false
-        default: ''
+        description: 'Draft release holding the files from blood/release/build.sh (e.g. v0.5.0).'
+        required: true
 
 permissions:
   contents: write
@@ -19,219 +15,34 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: macos-arm64
-            os: macos-latest
-            arch: arm64
-            arch_label: aarch64
-          - name: macos-x64
-            os: macos-latest
-            arch: x64
-            arch_label: x64
-          - name: windows-x64
-            os: windows-latest
-            arch: x64
-            arch_label: x64
-          - name: linux-x64
-            os: ubuntu-22.04
-            arch: x64
-            arch_label: x86_64
-          - name: android
-            os: ubuntu-latest
-    runs-on: ${{ matrix.os }}
-    outputs:
-      release_tag: ${{ steps.meta.outputs.release_tag }}
-      should_publish: ${{ steps.meta.outputs.should_publish }}
-    steps:
-      - name: Determine release target
-        id: meta
-        shell: bash
-        run: |
-          if [ "${{ github.event_name }}" = "push" ] && [[ "${{ github.ref }}" == refs/tags/v* ]]; then
-            echo "release_tag=${{ github.ref_name }}" >> "$GITHUB_OUTPUT"
-            echo "should_publish=true" >> "$GITHUB_OUTPUT"
-          elif [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ inputs.tag }}" ]; then
-            echo "release_tag=${{ inputs.tag }}" >> "$GITHUB_OUTPUT"
-            echo "should_publish=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "release_tag=" >> "$GITHUB_OUTPUT"
-            echo "should_publish=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Checkout repository
-        uses: actions/checkout@v7
-        with:
-          ref: ${{ steps.meta.outputs.release_tag }}
-
-      - name: Setup Bun
-        if: matrix.name != 'android'
-        uses: oven-sh/setup-bun@v2
-
-      - name: Cache Bun downloads
-        if: matrix.name != 'android'
-        uses: actions/cache@v6
-        with:
-          path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock', 'desktop/bun.lock') }}
-          restore-keys: |
-            bun-${{ runner.os }}-
-
-      - name: Setup Java for Android
-        if: matrix.name == 'android'
-        uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: '21'
-          cache: gradle
-
-      - name: Install dependencies
-        if: matrix.name != 'android'
-        shell: bash
-        run: |
-          bun install --frozen-lockfile
-          bun install --cwd desktop --frozen-lockfile
-
-      - name: Read app version
-        if: matrix.name != 'android'
-        shell: bash
-        run: |
-          VERSION=$(bun -e "console.log(JSON.parse(require('fs').readFileSync('package.json','utf8')).version)")
-          echo "APP_VERSION=$VERSION" >> "$GITHUB_ENV"
-
-      - name: Build desktop app
-        if: matrix.name != 'android'
-        shell: bash
-        run: |
-          bun run build
-          case "${{ matrix.name }}" in
-            macos-*) TARGET="--mac dir" ;;
-            windows-*) TARGET="--win nsis" ;;
-            linux-*) TARGET="--linux deb dir" ;;
-          esac
-          cd desktop
-          ./node_modules/.bin/electron-builder $TARGET --${{ matrix.arch }} --publish never -c.extraMetadata.version="$APP_VERSION"
-
-      - name: Build and package Android APK
-        if: matrix.name == 'android'
-        shell: bash
-        env:
-          ANDROID_KEYSTORE_BASE64: ${{ secrets.NANOTES_ANDROID_KEYSTORE_BASE64 }}
-          NANOTES_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.NANOTES_ANDROID_KEYSTORE_PASSWORD }}
-        run: |
-          if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
-            echo "NANOTES_ANDROID_KEYSTORE_BASE64 secret is required to sign the APK." >&2
-            exit 1
-          fi
-          export NANOTES_ANDROID_KEYSTORE="$RUNNER_TEMP/nanotes-release.jks"
-          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$NANOTES_ANDROID_KEYSTORE"
-          (cd android && ./gradlew --no-daemon testDebugUnitTest assembleRelease)
-          mkdir -p release-assets
-          cp android/app/build/outputs/apk/release/app-release.apk release-assets/nanotes.apk
-          ls -lh release-assets
-
-      - name: Package macOS release asset
-        if: startsWith(matrix.name, 'macos-')
-        shell: bash
-        env:
-          NANOTES_UPDATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-        run: |
-          mkdir -p release-assets
-          APP_PATH=$(find desktop/dist -maxdepth 2 -name NaNotes.app -type d | head -n 1)
-          test -d "$APP_PATH"
-          # Electron's own signature breaks once the app is renamed; Apple silicon refuses unsigned apps.
-          codesign --force --deep --sign - "$APP_PATH"
-          ASSET="release-assets/NaNotes_${APP_VERSION}_${{ matrix.arch_label }}.app.tar.gz"
-          tar -czf "$ASSET" -C "$(dirname "$APP_PATH")" NaNotes.app
-          if [ -n "$NANOTES_UPDATE_KEY" ]; then
-            node desktop/scripts/sign-update.mjs "$ASSET"
-            test -s "${ASSET}.sig"
-          fi
-          ls -lh release-assets
-
-      - name: Package Windows release asset
-        if: matrix.name == 'windows-x64'
-        shell: pwsh
-        env:
-          NANOTES_UPDATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-        run: |
-          New-Item -ItemType Directory -Force -Path release-assets | Out-Null
-          $installer = Get-ChildItem -Path "desktop/dist" -Filter '*-setup.exe' | Select-Object -First 1
-          if (-not $installer) {
-            throw 'Expected NSIS *-setup.exe installer was not produced.'
-          }
-          $dest = Join-Path "release-assets" $installer.Name
-          Copy-Item -LiteralPath $installer.FullName -Destination $dest
-          if ($env:NANOTES_UPDATE_KEY) {
-            node desktop/scripts/sign-update.mjs $dest
-            if (-not (Test-Path "$dest.sig")) {
-              throw "Expected updater signature $dest.sig was not produced."
-            }
-          }
-          Get-ChildItem release-assets
-          if (Test-Path "$PWD\install.ps1") {
-            $script = Get-Content -Raw -Path "$PWD\install.ps1"
-            [void][scriptblock]::Create($script)
-            powershell.exe -NoProfile -Command "[void][scriptblock]::Create((Get-Content -Raw -Path '$PWD\install.ps1'))"
-          }
-
-      - name: Package Linux release assets
-        if: matrix.name == 'linux-x64'
-        shell: bash
-        run: |
-          mkdir -p release-assets stage-linux
-          DEB_PATH=$(find desktop/dist -maxdepth 1 -name '*.deb' | head -n 1)
-          test -n "$DEB_PATH"
-          test -x desktop/dist/linux-unpacked/nanotes
-          cp "$DEB_PATH" "release-assets/NaNotes_${APP_VERSION}_amd64.deb"
-          cp -R desktop/dist/linux-unpacked stage-linux/nanotes
-          cp desktop/icons/icon.png stage-linux/nanotes.png
-          cat > stage-linux/nanotes.desktop <<'EOF'
-          [Desktop Entry]
-          Type=Application
-          Name=NaNotes
-          Comment=Floating Markdown scratchpad backed by local files
-          Exec=nanotes
-          Icon=nanotes
-          Terminal=false
-          Categories=Utility;TextEditor;
-          StartupWMClass=nanotes
-          EOF
-          ASSET="release-assets/nanotes_${APP_VERSION}_linux_x86_64.tar.gz"
-          tar -czf "$ASSET" -C stage-linux nanotes nanotes.desktop nanotes.png
-          if [ -f install.sh ]; then
-            sh -n install.sh
-          fi
-          ls -lh release-assets
-
-      - name: Upload build artifact
-        uses: actions/upload-artifact@v7
-        with:
-          name: release-${{ matrix.name }}
-          path: release-assets/*
-          if-no-files-found: error
-
   publish:
-    needs: build
-    if: needs.build.outputs.should_publish == 'true'
     runs-on: ubuntu-latest
     steps:
-      - name: Download release artifacts
-        uses: actions/download-artifact@v8
-        with:
-          pattern: release-*
-          path: release-assets
-          merge-multiple: true
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Download the draft's files
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          test "$(gh release view "$RELEASE_TAG" --json isDraft -q .isDraft)" = true
+          test "v$(jq -r .version package.json)" = "$RELEASE_TAG"
+          gh release download "$RELEASE_TAG" -D release-assets
+
+      - name: Sign the desktop updates
+        env:
+          NANOTES_UPDATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          npm install --prefix desktop --no-save --ignore-scripts --omit=dev blakejs@1.2.1
+          node desktop/scripts/sign-update.mjs release-assets/*.app.tar.gz release-assets/*-setup.exe
 
       - name: Generate updater manifest, checksums, and publish GitHub Release
         id: release
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_TAG: ${{ needs.build.outputs.release_tag }}
+          RELEASE_TAG: ${{ inputs.tag }}
         run: |
           VERSION="${RELEASE_TAG#v}"
           BASE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}"
@@ -280,10 +91,8 @@ jobs:
           (cd release-assets && sha256sum *.tar.gz *.exe *.deb *.apk > SHA256SUMS.txt)
           cat release-assets/SHA256SUMS.txt
 
-          if ! gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --title "NaNotes $VERSION" --generate-notes
-          fi
           gh release upload "$RELEASE_TAG" release-assets/* --repo "$GITHUB_REPOSITORY" --clobber
+          gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
 
           ARM_SHA=$(awk '/_aarch64\.app\.tar\.gz$/ { print $1 }' release-assets/SHA256SUMS.txt)
           X64_SHA=$(awk '/_x64\.app\.tar\.gz$/ { print $1 }' release-assets/SHA256SUMS.txt)
@@ -383,5 +192,5 @@ jobs:
         with:
           identifier: QuillDev.nanotes
           installers-regex: '-setup\.exe$'
-          release-tag: ${{ needs.build.outputs.release_tag }}
+          release-tag: ${{ inputs.tag }}
           token: ${{ secrets.WINGET_TOKEN }}

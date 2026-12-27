@@ -1,27 +1,25 @@
 # Releasing NaNotes
 
-NaNotes builds prebuilt release binaries for macOS (Apple Silicon and Intel), Windows (x64), Linux (x86_64), and Android (arm64) in parallel via `.github/workflows/release.yml`. The desktop apps are the Electron shell in `desktop/` (built with electron-builder); Android is the Kotlin WebView shell in `android/` (built with Gradle). The workflow only runs when cutting a release (`v*` tag push or manual `workflow_dispatch`), keeping pull requests fast.
+NaNotes ships the Blood apps in `blood/` for macOS 15+ (Apple Silicon and Intel), Windows (x64), Linux (x86_64, glibc 2.38+) and Android 10+ (arm64). `blood/release/build.sh` builds them all on one Linux machine; its header lists what it needs. The `Release` workflow then signs the desktop updates and publishes.
 
 ## Cutting a release
 
-1. Bump the version in `package.json` (the desktop and Android apps take it from there), then commit and merge to `main`.
+1. Bump the version in `package.json`, then commit and merge to `main`.
 
-2. Tag and push:
+2. From a clean checkout of that commit, build and upload to a draft:
 
    ```bash
-   git tag v0.3.5
-   git push origin main --tags
+   bash blood/release/build.sh /tmp/nanotes-release
+   gh release create v0.5.0 /tmp/nanotes-release/* --draft --target "$(git rev-parse HEAD)" --title "NaNotes 0.5.0" --generate-notes
    ```
 
-   You can also attach release builds to an existing tag from the GitHub Actions UI via **Release -> Run workflow** with the tag name (or leave the tag blank for a build-only check).
+3. Run the workflow, which adds the update signatures, `latest.json` and `SHA256SUMS.txt`, then makes the draft public:
 
-3. The `Release` workflow builds all five targets in parallel and uploads the assets, updater signatures + `latest.json`, and `SHA256SUMS.txt` to the GitHub Release:
-   - macOS Apple Silicon: `NaNotes_<version>_aarch64.app.tar.gz` (ad-hoc signed + updater `.sig`)
-   - macOS Intel: `NaNotes_<version>_x64.app.tar.gz` (ad-hoc signed + updater `.sig`)
-   - Windows x64: `NaNotes_<version>_x64-setup.exe` (NSIS installer + updater `.sig`)
-   - Linux x86_64: `nanotes_<version>_linux_x86_64.tar.gz` (used by `install.sh`) and `.deb`
-   - Android: `nanotes.apk`, kept under a fixed name so `releases/latest/download/nanotes.apk` always points at the newest build
-   - In-app updater manifest: `latest.json`, pointing at the `.sig` files `desktop/scripts/sign-update.mjs` writes with the updater key Actions secret (named in `release.yml`), matching `desktop/pubkey.txt`. Installs of the earlier desktop app read the same manifest and update straight into the Electron app
+   ```bash
+   gh workflow run release.yml -f tag=v0.5.0
+   ```
+
+Installed 0.4.0 Mac, Windows and Android apps update from these files. The Blood apps have no updater of their own yet, so later versions are installed by hand or through a package manager.
 
 ## Automatic package manager updates
 

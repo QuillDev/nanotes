@@ -74,7 +74,7 @@ priv fn load(source: str, home: str) -> Loaded needs { std.sys.Fs, std.sys.Net, 
 /// Opens a link in the browser, or a file in whatever shows its kind.
 priv fn open_target(target: str, home: str) needs { nako.native.Files, std.sys.Process } {
     if nanotes.core.is_web(target) { let _ = nako.platform.open_link(target); return }
-    let command = std.sys.Command { args: [in_home(target, home)], timeout_ns: 10_000_000_000, ..std.sys.command("xdg-open") }
+    let command = std.sys.Command { args: [in_home(target, home)], timeout_ns: 10_000_000_000, ..std.sys.command(match std.os.target() { .MacOs => "/usr/bin/open", .Windows => "explorer.exe", _ => "xdg-open" }) }
     let _ = try { let _ = std.sys.Process.run(command)?; true } catch { _ => false }
 }
 
