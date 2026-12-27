@@ -1,5 +1,8 @@
 {
   "ignore": {
+    "files": [
+      "blood/**"
+    ],
     "overrides": [
       {
         "files": [

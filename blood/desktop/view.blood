@@ -137,14 +137,14 @@ priv fn draw_bar(s: State, mut v: ui.View<Msg>) {
             }
         }
         v.row("actions", ui.Box { h: .Fill, justify: .End, align: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: 12.0, bottom: 0.0 } }) { mut v =>
-            if s.is_phone {
+            if s.is_phone || s.tab.is_on {
                 v.button_box("settings", "Settings", .Fixed(74.0), .Fixed(32.0), v.style(ui.Style { bg: .Some(ui.Color.clear()), color: .Some(ink(MUTED)), radius: 7.0, font: ui.Font.aligned(12.5, SANS_MEDIUM, .Center) }), .Settings)
             }
             v.button_box("new", "+", .Fixed(28.0), .Fixed(28.0), v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(ink(0x17171b)), color: .Some(ink(MUTED)), hover_color: .Some(ink(BRIGHT)), radius: 7.0, font: ui.Font.aligned(18.0, SANS, .Center) }), .New)
             v.describe(0, "New note")
         }
     }
-    if !s.is_phone { nako.ui.drag_window(mut v, s.grabbed, { op => Msg.Frame(op) }) }
+    if !s.is_phone && !s.tab.is_on { nako.ui.drag_window(mut v, s.grabbed, { op => Msg.Frame(op) }) }
 }
 
 priv fn icon_button(mut v: ui.View<Msg>, key: str, label: str, icon: ui.ImageId, move msg: Msg) {
@@ -184,6 +184,7 @@ priv fn draw_search(s: State, mut v: ui.View<Msg>) {
                 }
             }
         }
+        v.on_input { move e => if e.kind is .Wheel { dy, .. } { .Send(.Step(dy < 0.0)) } else { .Pass } }
     }
 }
 
@@ -232,6 +233,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 'n' }, ui.Mods { cmd: true }, .New)
     v.key(.Char { ch: 'o' }, ui.Mods { cmd: true }, .Settings)
     v.stack("root", ui.Box { h: .Fill }) { mut v =>
+        if s.tab.is_door() { draw_door(s, mut v); return }
         v.col("all", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.over_srgb(ui.Color.over_srgb(ink(0x09090b), ink(tint_rgb(s.config.tint)), s.config.opacity.to_f32()), ink(WHITE), (s.config.blur / 40.0 * 0.05).to_f32())) }) }) { mut v =>
             draw_bar(s, mut v)
             if s.settings.is_open { draw_settings(s, mut v) } else { draw_note(s, mut v) }

@@ -18,13 +18,17 @@ pub enum EditOp {
 pub enum Msg {
     Edit(EditOp), Frame(nako.ui.FrameOp), New, Hide, Escape, Hot, Call(Call), Tick
     Search, Query(str), Step(bool), OpenPicked, Open(str), Pin(str), Trash(str)
-    Settings, Set(Setting)
+    Settings, Set(Setting), Tab(TabMsg)
 }
 
 pub struct State {
+    /// The time on a steady clock. The window's loop sets it, since a browser has no clock of its own.
+    pub now: u64 = 0
     pub config: nanotes.core.Config = nanotes.core.Config {}
     pub root: str = ""
     pub is_phone: bool = false
+    pub tab: Tab = Tab {}
+    pub has_keys: bool = false
     /// Empty until a new note is first saved.
     pub note: str = ""
     pub saved: str = ""
@@ -80,7 +84,7 @@ priv const BLINK_NS: u64 = 530_000_000
 priv const BLINK_FOR_NS: u64 = 10_000_000_000
 
 /// The space beside the note.
-pub fn State.pad_x(s: State) -> f32 { if s.is_phone { 20.0 } else { 42.0 } }
+pub fn State.pad_x(s: State) -> f32 { if s.is_phone || (s.tab.is_on && s.w < 560.0) { 20.0 } else { 42.0 } }
 pub fn State.view_h(s: State) -> f32 { std.num.max(s.h - BAR_H, 1.0) }
 
 pub fn State.open(mut s: State, note: str, text: str) {
@@ -110,7 +114,7 @@ pub fn State.save(mut s: State) needs { std.sys.Fs } {
 
 /// Lists the notes for the search, pinned ones first.
 priv fn State.find(mut s: State) needs { std.sys.Fs } {
-    let all = list_notes(s.root, s.query)
+    let all = if s.tab.is_on { s.newest(s.query) } else { list_notes(s.root, s.query, 10) }
     s.found = [e.clone() for e in all if s.config.pinned.contains(e.path)]
     for e in all { if !s.config.pinned.contains(e.path) { s.found.push(e.clone()) } }
     s.picked = 0
@@ -118,7 +122,7 @@ priv fn State.find(mut s: State) needs { std.sys.Fs } {
 
 priv fn State.call(mut s: State, c: Call) needs { std.sys.Fs } {
     if c.toggles && s.visible && s.is_front { s.save(); s.visible = false } else {
-        s.raised_at = if s.visible { .Some(std.perf.now_ns()) } else { .None }
+        s.raised_at = if s.visible { .Some(s.now) } else { .None }
         s.visible = true
         s.raise = .Some(c.token.clone())
     }
@@ -129,8 +133,11 @@ pub fn State.come_forward(mut s: State) {
     if std.mem.replace(mut s.reopens, false) { s.visible = true; return }
     if !s.visible { s.raised_at = .None; return }
     let .Some(at) = s.raised_at else { return }
-    if s.is_front { s.raised_at = .None } else if std.perf.now_ns() - at > 200_000_000 { s.raised_at = .None; s.visible = false; s.reopens = true }
+    if s.is_front { s.raised_at = .None } else if s.now - at > 200_000_000 { s.raised_at = .None; s.visible = false; s.reopens = true }
 }
+
+/// Neither a phone nor a browser has a trash to move notes to.
+pub fn State.deletes_for_good(s: State) -> bool { s.is_phone || s.tab.is_on }
 
 priv fn State.end_search(mut s: State) { s.is_searching = false; s.query = ""; s.refocus = true }
 
@@ -152,6 +159,7 @@ pub fn update(mut s: State, move msg: Msg) needs { std.sys.Env, std.sys.Fs, std.
         .Escape => if s.is_searching { s.end_search() } else { s.save(); s.visible = false },
         .Settings => if s.settings.is_open { s.close_settings() } else { s.end_search(); s.open_settings() },
         .Set(what) => s.set(move what),
+        .Tab(what) => s.tab_does(move what),
         .Search => if s.is_searching { s.end_search() } else { s.save(); s.is_searching = true; s.query = ""; s.refocus = true; s.find() },
         .Query(text) => { s.query = text.clone(); s.find() },
         .Step(down) => if down { if s.picked + 1 < s.found.len() { s.picked += 1 } } else if s.picked > 0 { s.picked -= 1 },
@@ -163,7 +171,7 @@ pub fn update(mut s: State, move msg: Msg) needs { std.sys.Env, std.sys.Fs, std.
             s.find()
         },
         .Trash(note) => {
-            match try delete_note(s.root, note, s.is_phone) {
+            match try delete_note(s.root, note, s.deletes_for_good()) {
                 .Ok(_) => {
                     s.dropping(note)
                     s.config.pinned = [p.clone() for p in s.config.pinned if p != note]
@@ -232,7 +240,7 @@ priv fn State.lay(mut s: State, sh: ui.Window) needs { ui.WindowHost } {
 
 /// Applies the waiting inputs and places the caret. Returns whether to draw again.
 pub fn State.turn(mut s: State, mut sh: ui.Window) -> bool needs { ui.WindowHost, std.sys.Env, std.sys.Fs } {
-    let now = std.perf.now_ns()
+    let now = s.now
     let ops = std.mem.replace(mut s.ops, [])
     let lit = !s.is_focused || now - s.blink_from > BLINK_FOR_NS || (now - s.blink_from) / BLINK_NS % 2 == 0
     if ops.len() == 0 && s.laid == s.pad.text && s.room == std.num.max(s.w - 2.0 * s.pad_x(), 80.0) && s.page.rows.len() > 0 {
