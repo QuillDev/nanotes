@@ -57,14 +57,14 @@ priv fn is_on_screen(f: nanotes.core.Frame, sh: ui.Window) -> bool needs { ui.Wi
     wide >= 80.0 && tall >= 80.0
 }
 
-priv fn run(line: Line, asks: std.sync.Channel<Ask>, news: std.sync.Channel<Loaded>, requests: std.sync.Channel<Request>, orders: std.sync.Channel<Order>, heard: std.sync.Channel<News>) -> u8 needs { ui.WindowHost, nako.native.Files, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Stdio, nanotes.macos.Bundle, Phone } {
+priv fn run(line: Line, asks: std.sync.Channel<Ask>, news: std.sync.Channel<Loaded>, requests: std.sync.Channel<Request>, orders: std.sync.Channel<Order>, heard: std.sync.Channel<News>, updates: std.sync.Channel<Update>, update_asks: std.sync.Channel<UpdateAsk>, can_update: bool) -> (u8, str) needs { ui.WindowHost, nako.native.Files, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Stdio, nanotes.macos.Bundle, Phone } {
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
     defer r.close()
     r.set_quit_policy(.Explicit)
     r.set_idle_wait_ms(50)
     let fonts = font_folder()
     for (face, file) in [(SANS, "Inter-Regular"), (SANS_MEDIUM, "Inter-Medium"), (SANS_BOLD, "Inter-SemiBold"), (SANS_SLANT, "Inter-Oblique")] { r.font(face, "$fonts/$file.ttf") }
-    let s = State { is_phone: Phone.here() }
+    let s = State { is_phone: Phone.here(), updates: can_update }
     let raw: Option<str> = try { .Some(std.sys.Fs.read_text(std.path.join(config_folder(), "settings.json"))?) } catch { _ => .None }
     s.config = nanotes.core.read_config(raw ?? "{}")
     match try open_folder(s.config.notes_dir) { .Ok(root) => s.root = root.clone(), .Err(e) => s.problem = e.why.clone() }
@@ -87,8 +87,8 @@ priv fn run(line: Line, asks: std.sync.Channel<Ask>, news: std.sync.Channel<Load
             { _id, s, mut v => draw(s, mut v) },
             { _id, mut s, move msg, mut _c => update(mut s, move msg) })
         s.now = std.perf.now_ns()
-        if !going { s.save(); let _ = s.sync_turn([]); return 0 }
-        if !r.is_open(ui.app.MAIN) { return 2 }
+        if !going { s.save(); let _ = s.sync_turn([]); return (0, "") }
+        if !r.is_open(ui.app.MAIN) { return (2, "") }
         if !is_ready {
             is_ready = true
             let _ = r.with_window(ui.app.MAIN) { mut sh =>
@@ -141,6 +141,14 @@ priv fn run(line: Line, asks: std.sync.Channel<Ask>, news: std.sync.Channel<Load
             if Phone.here() && ask is .Open(target) { Phone.tell("open", target); continue }
             let _ = asks.send(ask.clone())
         }
+        while updates.try_recv() is .Ok(u) { s.update = u.clone(); changed = true }
+        for ask in std.mem.replace(mut s.update_asks, []) { let _ = update_asks.send(ask) }
+        if s.update is .Ready(path) {
+            s.save()
+            if s.is_phone { Phone.tell("install", path); s.update = .Idle; changed = true }
+            // A note that can't be saved keeps this version open.
+            else if s.problem.len() == 0 { let _ = s.sync_turn([]); return (RELAUNCH, path.clone()) }
+        }
         if s.save_soon() { changed = true }
         if s.note.len() > 0 { s.config.note_path = s.note.clone() }
         let now = nanotes.core.write_config(s.config)
@@ -181,7 +189,7 @@ pub fn State.save_soon(mut s: State) -> bool needs { std.sys.Fs } {
 }
 
 /// Runs the window beside the threads that read pictures and open links.
-priv fn serve(line: Line) -> u8 needs { ui.WindowHost, nako.native.Files, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks, http.Tls, http.HostLookup, nanotes.macos.Bundle, Phone } {
+priv fn serve(line: Line, own: Option<Install>) -> (u8, str) needs { nako_tls.C, ui.WindowHost, nako.native.Files, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks, http.Tls, http.HostLookup, nanotes.macos.Bundle, Phone } {
     let asks: std.sync.Channel<Ask> = std.sync.Channel.new(0)
     defer std.sync.Channel.release(move asks)
     let news: std.sync.Channel<Loaded> = std.sync.Channel.new(0)
@@ -192,20 +200,28 @@ priv fn serve(line: Line) -> u8 needs { ui.WindowHost, nako.native.Files, std.sy
     defer std.sync.Channel.release(move orders)
     let heard: std.sync.Channel<News> = std.sync.Channel.unbounded()
     defer std.sync.Channel.release(move heard)
+    let updates: std.sync.Channel<Update> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move updates)
+    let update_asks: std.sync.Channel<UpdateAsk> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move update_asks)
     let home = std.sys.home_dir() ?? ""
+    let can_update = own is .Some(_)
     scope {
         let one = fork { answer(asks, news, home) }
         let two = fork { answer(asks, news, home) }
         let three = fork { run_errands(requests, heard) }
         let four = fork { stay_linked(orders, heard) }
+        let five = fork { answer_updates(own, update_asks, updates) }
         let stop = std.tasks.scope_token()
-        let code = run(line, asks, news, requests, orders, heard)
+        let code = run(line, asks, news, requests, orders, heard, updates, update_asks, can_update)
         asks.close()
         requests.close()
         orders.close()
+        update_asks.close()
         stop.cancel()
         three.join_ok()
         four.join_ok()
+        five.join_ok()
         one.join_ok()
         two.join_ok()
         code
@@ -213,17 +229,23 @@ priv fn serve(line: Line) -> u8 needs { ui.WindowHost, nako.native.Files, std.sy
 }
 
 /// `--toggle` shows or hides the running copy, or starts one. Without it a second start only shows it.
-pub fn start() -> u8 needs { ui.WindowHost, nako.native.Files, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.Unix, std.tasks.Tasks, http.Tls, http.HostLookup, nanotes.macos.Bundle, Phone } {
+pub fn start() -> u8 needs { nako_tls.C, std.sys.ProcSys, ui.WindowHost, nako.native.Files, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.Unix, std.tasks.Tasks, http.Tls, http.HostLookup, nanotes.macos.Bundle, Phone } {
     let folder = config_folder()
     let opened = try Line.open(folder)
     match move opened {
-        .Ok(.Some(line)) => { defer line.close(); serve(line) },
+        .Ok(.Some(line)) => {
+            let own = this_install(folder)
+            let (code, path) = serve(line, own)
+            // The new version needs the lock.
+            line.close()
+            if code == RELAUNCH && own is .Some(i) { relaunch(i, path) } else { code }
+        },
         .Ok(.None) => if call(folder, Call { toggles: std.os.args().contains("--toggle"), token: std.sys.Env.var("XDG_ACTIVATION_TOKEN") ?? "" }) { 0 } else { std.sys.Stdio.eprintln("nanotes: the running copy didn't answer"); 1 },
         .Err(e) => { let why = "can't use $folder: ${std.text.show(e)}"; std.sys.Stdio.eprintln("nanotes: $why"); Phone.tell("trouble", why); 1 },
     }
 }
 
-pub fn main() -> u8 { provide { std.Unsafe } { provide { std.sys.Host, http.DnsLookup, std.tasks.PoolTasks, nako.native.Host, nanotes.macos.Bundle, nako_tls.Native, nako_tls.C.Live(nako_tls.contexts(false)) } { provide { Phone.Absent } {
+pub fn main() -> u8 { provide { std.Unsafe } { provide { std.sys.Host, http.DnsLookup, std.tasks.PoolTasks, nako.native.Host, nanotes.macos.Bundle, std.sys.ProcSys, nako_tls.Native, nako_tls.C.Live(nako_tls.contexts(false)) } { provide { Phone.Absent } {
     // Windows checks certificates against its own store.
     if std.os.target() is .Windows { provide { http.tls.Live } { start() } } else { provide { nako_tls.OpenSsl("") } { start() } }
 } } } }

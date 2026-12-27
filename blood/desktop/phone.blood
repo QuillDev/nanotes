@@ -3,7 +3,7 @@ namespace nanotes.desktop
 
 pub service Phone {
     fn here() -> bool;
-    /// `open` and an address, or `leave` to go to the home screen.
+    /// `open` and an address, `install` and an APK, or `leave` to go to the home screen.
     fn tell(what: str, value: str);
     /// `back` or `pause`, without waiting for one.
     fn hear() -> Option<str>;

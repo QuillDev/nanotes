@@ -35,11 +35,11 @@ priv fn upright(move a: image.Image, turn: u8) -> image.Image {
 
 priv const MOST_HOPS: u64 = 5
 
-/// A picture on the web. It follows redirects, but never from https to http.
-priv fn fetch(source: str) -> Option<Vec<u8>> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, http.Tls, http.HostLookup } {
+/// A file on the web. It follows redirects, but never from https to http.
+priv fn fetch(source: str, wait_ms: u64) -> Option<Vec<u8>> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, http.Tls, http.HostLookup } {
     let url = source.clone()
     for _ in 0..MOST_HOPS {
-        let r = http.ClientRequest.get(url).with_max_response_bytes(MOST_BYTES).with_timeout(http.ClientTimeout { total_ms: 30_000 })
+        let r = http.ClientRequest.get(url).with_max_response_bytes(MOST_BYTES).with_timeout(http.ClientTimeout { total_ms: wait_ms })
         let a = (try nako_tls.ask(r)).ok()?
         if a.status == 200 { return .Some(a.body.clone()) }
         if a.status < 300 || a.status > 399 { return .None }
@@ -54,7 +54,7 @@ priv fn fetch(source: str) -> Option<Vec<u8>> needs { std.sys.Net, std.sys.Poll,
 /// From the web, or a file under the home folder, as the Electron app allows.
 priv fn load(source: str, home: str) -> Loaded needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, http.Tls, http.HostLookup } {
     let none = Loaded { source: source.clone(), w: 0, h: 0, art: .None }
-    let bytes: Vec<u8> = if nanotes.core.is_web(source) { fetch(source) ?? return none } else {
+    let bytes: Vec<u8> = if nanotes.core.is_web(source) { fetch(source, 30_000) ?? return none } else {
         let path = std.path.normalize(in_home(source, home))
         if home.len() == 0 || !path.starts_with("$home/") { return none }
         std.bytes.Bytes.into_vec((try std.sys.Fs.read_regular_bounded(path, MOST_BYTES)).ok() ?? return none)

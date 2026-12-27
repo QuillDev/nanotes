@@ -1,0 +1,123 @@
+/// Updating the app: finding a newer release, checking its signature and putting it in place.
+namespace nanotes.desktop
+
+priv const RELEASES: str = "https://github.com/QuillDev/nanotes/releases/latest/download/latest.json"
+/// The same key as `desktop/pubkey.txt`.
+priv const RELEASE_KEY: str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDlBNDA4RTlGRDc0QjY2OTYKUldTV1prdlhuNDVBbXFrbk9USEx0a1IvL3d5TlQyeWcwRk9Bc1lIeWV6YmdxZ0NhQUFnMUo3RmwK"
+priv const FIRST_CHECK_NS: u64 = 5_000_000_000
+priv const CHECK_EVERY_NS: u64 = 21_600_000_000_000
+priv const DOWNLOAD_MS: u64 = 600_000
+/// The exit code of a window that a new version replaces.
+pub const RELAUNCH: u8 = 75
+
+pub enum Update { Idle, Checking, Latest, Found(str), Loading, Ready(str), Failed(str) }
+
+@derive(Copy, Eq)
+pub enum UpdateAsk { Check, Install }
+
+/// How this copy updates. `app` is the folder or bundle that is replaced, and `work` is where downloads go.
+pub struct Install { priv list: str, priv key: str, priv system: str, priv app: str, priv work: str, priv is_test: bool }
+
+/// Nothing when a package manager or a build folder owns this copy.
+pub fn this_install(folder: str) -> Option<Install> needs { std.sys.Env, std.sys.Fs, nanotes.macos.Bundle, Phone } {
+    let list = std.sys.Env.var_non_empty("NANOTES_UPDATE_URL")
+    let is_test = list is .Some(_)
+    let base = Install { list: list.clone() ?? RELEASES.clone(), key: std.sys.Env.var_non_empty("NANOTES_UPDATE_KEY") ?? RELEASE_KEY.clone(), system: "", app: "", work: std.path.join(folder, "update"), is_test }
+    if Phone.here() { return .Some(Install { system: "android-arm64", work: std.path.join(std.sys.Env.var("TMPDIR")?, "update"), ..base }) }
+    match std.os.target() {
+        .Windows => .Some(Install { system: "windows-x86_64", ..base }),
+        .MacOs => {
+            let app = std.path.parent(std.path.parent(nanotes.macos.resources()?) ?? return .None) ?? return .None
+            // The new bundle is unpacked beside the old one, so a rename can swap them.
+            let beside = std.path.join(std.path.parent(app) ?? return .None, ".nanotes-update")
+            .Some(Install { system: if nanotes.macos.is_arm() { "darwin-aarch64" } else { "darwin-x86_64" }, app, work: beside, ..base })
+        },
+        _ => {
+            // Only what install.sh put in place. A .deb updates through its package.
+            let data = std.sys.Env.var_non_empty("XDG_DATA_HOME") ?? std.path.join(std.sys.home_dir()?, ".local/share")
+            let app = (try std.sys.Fs.resolve(std.path.join(data, "nanotes"))).ok()?
+            let exe = (try std.sys.Fs.read_link("/proc/self/exe")).ok()?
+            if exe != std.path.join(app, "nanotes") { return .None }
+            .Some(Install { system: "linux-x86_64", work: "$app.update", app, ..base })
+        },
+    }
+}
+
+priv fn file_for(own: Install, version: str) -> str {
+    match own.system {
+        "android-arm64" => "nanotes.apk",
+        "windows-x86_64" => "NaNotes_${version}_x64-setup.exe",
+        "darwin-aarch64" => "NaNotes_${version}_aarch64.app.tar.gz",
+        "darwin-x86_64" => "NaNotes_${version}_x64.app.tar.gz",
+        _ => "nanotes_${version}_linux_x86_64.tar.gz",
+    }
+}
+
+priv fn look(own: Install) -> Option<Option<nanotes.core.Release>> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, http.Tls, http.HostLookup } {
+    let body = std.text.from_utf8_lossy(fetch(own.list, 30_000)?)
+    .Some(nanotes.core.newer_release(body, own.system, nanotes.core.VERSION))
+}
+
+/// Unpacks a `.tar.gz` and swaps what is in it with the app. The old one comes back if that fails.
+priv fn swap(own: Install, archive: str) -> bool needs { std.sys.Fs, std.sys.Process } {
+    let unpack = std.sys.Command { args: ["-xzf", archive.clone(), "-C", own.work.clone()], ..std.sys.command("tar") }
+    let done: bool = try { let _ = std.sys.Process.run(unpack)?; true } catch { _ => false }
+    if !done { return false }
+    let fresh = std.path.join(own.work, if std.os.target() is .MacOs { "NaNotes.app" } else { "nanotes" })
+    let old = std.path.join(own.work, "old")
+    if (try std.sys.Fs.rename(own.app, old)).is_err() { return false }
+    if (try std.sys.Fs.rename(fresh, own.app)).is_ok() { return true }
+    let _ = try std.sys.Fs.rename(old, own.app)
+    false
+}
+
+priv fn install(own: Install, r: nanotes.core.Release) -> Update needs { nako_tls.C, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, http.Tls, http.HostLookup } {
+    if !r.url.starts_with("https://") && !own.is_test { return .Failed("The update's address isn't allowed") }
+    let bytes = fetch(r.url, DOWNLOAD_MS) ?? return .Failed("Couldn't download the update")
+    let name = file_for(own, r.version)
+    // Nothing reads the file before its signature is checked.
+    let note = nako_tls.signed_note(bytes.view_of(), r.signature, own.key) ?? return .Failed("The update isn't signed by nanotes")
+    if !nanotes.core.is_signed_for(note, name) { return .Failed("The update was signed for another version") }
+    let _ = try std.sys.Fs.remove_tree(own.work)
+    let path = std.path.join(own.work, name)
+    let saved: bool = try { std.sys.Fs.make_dir_all(own.work)?; std.sys.Fs.write_atomic(path, bytes.view_of())?; true } catch { _ => false }
+    if !saved { return .Failed("Can't write to ${own.work}") }
+    if own.app.len() > 0 && !swap(own, path) { return .Failed("Couldn't put the update in place") }
+    .Ready(path)
+}
+
+/// Looks for updates now and then, and does what `asks` says until it closes.
+pub fn answer_updates(install_here: Option<Install>, asks: std.sync.Channel<UpdateAsk>, news: std.sync.Channel<Update>) needs { nako_tls.C, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, http.Tls, http.HostLookup } {
+    let .Some(own) = install_here else { return }
+    // What the last update left behind.
+    let _ = try std.sys.Fs.remove_tree(own.work)
+    let found: Option<nanotes.core.Release> = .None
+    let wait = FIRST_CHECK_NS
+    loop {
+        let ask: Option<UpdateAsk> = match asks.recv_timeout(wait) { .Ok(a) => .Some(a), .Err(why) => if why is .Closed { return } else { .None } }
+        wait = CHECK_EVERY_NS
+        if ask is .Some(.Install) && found is .Some(r) { let _ = news.send(.Loading); let _ = news.send(install(own, r)); continue }
+        if ask is .Some(_) { let _ = news.send(.Checking) }
+        match look(own) {
+            .Some(.Some(r)) => { let _ = news.send(.Found(r.version.clone())); found = .Some(r.clone()) },
+            .Some(.None) => if ask is .Some(_) { let _ = news.send(.Latest) },
+            // A check nobody asked for keeps quiet.
+            .None => if ask is .Some(_) { let _ = news.send(.Failed("Can't reach the update server")) },
+        }
+    }
+}
+
+/// Starts the new version once this one's window and lock are gone.
+pub fn relaunch(own: Install, path: str) -> u8 needs { std.sys.Env, std.sys.Process, std.sys.ProcSys } {
+    if std.os.target() is .Linux {
+        let exe = std.path.join(own.app, "nanotes")
+        let _ = try std.sys.exec_replace(exe, [exe.clone()], std.sys.Env.snapshot())
+        return 1
+    }
+    let command = if std.os.target() is .MacOs { std.sys.Command { args: ["-n", own.app.clone()], ..std.sys.command("/usr/bin/open") } } else {
+        // The installer ends this program and then starts the new one, so this call doesn't return.
+        std.sys.Command { args: ["/S", "--force-run"], ..std.sys.command(path.replace("/", "\\")) }
+    }
+    let done: bool = try { let _ = std.sys.Process.run(command)?; true } catch { _ => false }
+    if done { 0 } else { 1 }
+}

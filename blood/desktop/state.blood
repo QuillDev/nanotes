@@ -69,6 +69,10 @@ pub struct State {
     pub icons: Icons = Icons {}
     pub settings: Settings = Settings {}
     pub sync: Sync = Sync {}
+    /// Whether this copy can update itself.
+    pub updates: bool = false
+    pub update: Update = Update.Idle
+    pub update_asks: Vec<UpdateAsk> = []
     pub is_searching: bool = false
     pub query: str = ""
     pub found: Vec<Entry> = []

@@ -4,7 +4,7 @@ NaNotes ships the Blood apps in `blood/` for macOS 15+ (Apple Silicon and Intel)
 
 ## Cutting a release
 
-1. Bump the version in `package.json`, then commit and merge to `main`.
+1. Bump the version in `package.json` and `blood/core/update.blood`, then commit and merge to `main`.
 
 2. From a clean checkout of that commit, build and upload to a draft:
 
@@ -19,7 +19,7 @@ NaNotes ships the Blood apps in `blood/` for macOS 15+ (Apple Silicon and Intel)
    gh workflow run release.yml -f tag=v0.5.0
    ```
 
-Installed 0.4.0 Mac, Windows and Android apps update from these files. The Blood apps have no updater of their own yet, so later versions are installed by hand or through a package manager.
+Installed Mac, Windows and Android apps, and Linux ones from `install.sh`, find these files through `latest.json` and offer the update in Settings. 0.5.0 has no updater, so it is replaced by hand once. A `.deb` install updates by installing the next `.deb`.
 
 ## Automatic package manager updates
 

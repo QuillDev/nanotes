@@ -8,6 +8,7 @@ out=$(realpath -m "$1"); mkdir -p "$out"
 cd "$(dirname "$0")/../.."
 root=$PWD
 v=$(jq -r .version package.json)
+grep -qF "VERSION: str = \"$v\"" blood/core/update.blood || { echo "blood/core/update.blood has another version" >&2; exit 1; }
 tools=${BLOOD_HOME:-$HOME/.blood/toolchains/v0.0.24}; blood=$tools/blood
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 chmod 755 "$work"

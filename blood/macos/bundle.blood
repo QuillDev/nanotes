@@ -2,6 +2,7 @@ namespace nanotes.macos
 
 pub shareable extern service Bundle {
     @target(os: "macos") priv fn find(mut into: [u8]) -> i64 = "nanotes_macos_resources";
+    @target(os: "macos") priv fn arm() -> i32 = "nanotes_macos_is_arm";
 }
 
 /// The bundle's resources folder, when this runs from one.
@@ -11,3 +12,6 @@ pub fn resources() -> Option<str> needs { Bundle } {
     let n = Bundle.find(mut into)
     if n > 0 { .Some(std.text.from_utf8_lossy(into.view_of()[0..n.to_u64()])) } else { .None }
 }
+
+/// Whether this is the Apple silicon build.
+pub fn is_arm() -> bool needs { Bundle } { std.os.target() is .MacOs && Bundle.arm() == 1 }
