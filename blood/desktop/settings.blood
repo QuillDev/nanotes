@@ -167,7 +167,7 @@ pub fn draw_settings(s: State, mut v: ui.View<Msg>) {
             v.describe(0, "Close settings")
         }
         let box = well(mut v)
-        if !s.is_phone {
+        if !s.is_phone && !s.tab.is_on {
             rule(mut v, "r0")
             label(mut v, "folder-name", "NOTES FOLDER", 10.0, MUTED, SANS_BOLD)
             v.field("folder", "Notes folder", s.settings.folder, ui.FieldSpec { h: .Fixed(27.0), style: box }, { move text => Msg.Set(.Folder(move text)) })
@@ -213,6 +213,7 @@ pub fn draw_settings(s: State, mut v: ui.View<Msg>) {
             slide(mut v, "blur", "Glass blur", "${s.config.blur.to_u64()}px", w, (s.config.blur / 40.0).to_f32(), { p => Msg.Set(.Blur(p)) })
         }
         rule(mut v, "r3")
+        if s.tab.is_on { draw_devices(s, mut v, box); return }
         row(mut v, "sync-head", if s.config.sync_token.len() == 0 { "Sync" } else if s.sync.is_linked { "Sync (live)" } else { "Sync (on)" }) { mut v =>
             v.button_box("sync-fold", if s.settings.shows_sync { "Hide" } else { "Show" }, .Fixed(56.0), .Fixed(27.0), box, .Set(.SyncFold))
         }

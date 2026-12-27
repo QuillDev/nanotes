@@ -13,6 +13,7 @@
     "blood",
     "dist",
     "dist-web",
+    "dist-web-blood",
     "desktop/dist",
     "desktop/node_modules"
   ],

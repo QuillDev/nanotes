@@ -1,0 +1,15 @@
+/// The notes window in a browser, driven one turn at a time by the script in `js`.
+Package {
+    name: "nanotes.web"
+    version: "0.5.0"
+    deps: [
+        Dep { name: "nanotes.core" }
+        Dep { name: "nanotes.desktop", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "ui.app", allow_ffi: true }
+        Dep { name: "nako.native", allow_ffi: true }
+        Dep { name: "image", source: .Blood }
+    ]
+    // The page's script provides the imports.
+    ffi: Ffi { symbols: ["nanotes_*"], common: Link { ld_flags: ["--allow-undefined"] } }
+}

@@ -1,0 +1,151 @@
+/// Runs the shared window in a page. Notes live in memory here and on the server, and the page's script carries the requests.
+namespace nanotes.web
+
+@derive(abi.C)
+pub shareable extern service Js {
+    fn now() -> f64 = "nanotes_now";
+    fn wall() -> f64 = "nanotes_wall";
+    fn zone(ms: f64) -> f64 = "nanotes_zone";
+    fn random(mut out: [u8]) = "nanotes_random";
+    fn ask(errand: u32, turn: u32, url: [u8], body: [u8]) = "nanotes_ask";
+    fn dial(turn: u32, url: [u8]) = "nanotes_dial";
+    fn say(text: [u8]) = "nanotes_say";
+    fn hang() = "nanotes_hang";
+    fn open(url: [u8]) = "nanotes_open_link";
+    fn picture(source: [u8]) = "nanotes_picture";
+    fn tab(what: [u8], value: [u8]) = "nanotes_tab";
+    fn keep(settings: [u8]) = "nanotes_keep";
+}
+
+layer PageClock: std.sys.Clock needs { Js } {
+    fn now() -> u64 { (Js.now() * 1_000_000.0).to_u64() }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: (Js.wall() * 1_000_000.0).to_i64() } }
+    fn zone_offset(at: std.time.Timestamp) -> i64 { Js.zone(at.ns.to_f64() / 1_000_000.0).to_i64() }
+    fn sleep(_d: std.time.Duration) {}
+}
+
+layer PageRandom: std.sys.Random needs { Js } {
+    fn bytes(n: u64) -> Vec<u8> { let out: Vec<u8> = Vec.zeroed_u8(n); Js.random(mut out); out }
+}
+
+priv const ROOT: str = "/notes"
+
+priv struct Main { r: ui.app.Runner<ui.app.Main, nanotes.desktop.Msg>, s: nanotes.desktop.State, news: Vec<nanotes.desktop.News> = [], pictures: Vec<nanotes.desktop.Loaded> = [], kept: str = "", is_ready: bool = false }
+
+priv linear struct Page { disk: std.sys.MemoryVolume, main: Main }
+
+@export("nanotes_open")
+pub fn open(origin: [u8], settings: [u8], name: [u8]) -> u64 {
+    provide { nako.native.Window, std.sys.Env.Empty } {
+        let r = ui.app.Runner.open<ui.app.Main, nanotes.desktop.Msg>()
+        r.set_quit_policy(.Explicit)
+        r.set_idle_wait_ms(50)
+        for (face, file) in [(nanotes.desktop.SANS, "Inter-Regular"), (nanotes.desktop.SANS_MEDIUM, "Inter-Medium"), (nanotes.desktop.SANS_BOLD, "Inter-SemiBold"), (nanotes.desktop.SANS_SLANT, "Inter-Oblique")] { r.font(face, "$file.ttf") }
+        let s = nanotes.desktop.State { root: ROOT }
+        s.config = nanotes.core.read_config(std.text.from_utf8_lossy(settings))
+        s.config.notes_dir = ROOT
+        // The server says which are pinned and the page says who is signed in.
+        s.config.pinned = []
+        s.config.sync_token = ""
+        s.config.sync_url = std.text.from_utf8_lossy(origin)
+        if s.config.device_name.len() == 0 { s.config.device_name = std.text.from_utf8_lossy(name) }
+        s.tab.is_on = true
+        s.tab.note = s.config.note_path.clone()
+        match move std.hot.try_box_new<Page>(Page { disk: std.sys.MemoryVolume.new(), main: Main { r, s } }) { .Ok(id) => id, .Err(page) => { let Page { disk, .. } = move page; std.sys.MemoryVolume.close(move disk); 0 } }
+    }
+}
+
+priv fn turn_page(mut m: Main) -> bool needs { Js, ui.WindowHost, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random } {
+    m.s.now = std.sys.Clock.now()
+    m.s.visible = true
+    let going = m.r.next(mut m.s,
+        { s, mut sh => sh.window(ui.app.MAIN, "nanotes", s.w, s.h) },
+        { _id, s, mut v => nanotes.desktop.draw(s, mut v) },
+        { _id, mut s, move msg, mut _c => nanotes.desktop.update(mut s, move msg) })
+    if !going { return false }
+    m.s.now = std.sys.Clock.now()
+    m.s.visible = true
+    m.s.is_front = m.r.focused(ui.app.MAIN)
+    if !m.is_ready {
+        m.is_ready = true
+        let _ = try std.sys.Fs.make_dir_all(ROOT)
+        let _ = m.r.with_window(ui.app.MAIN) { mut sh => m.s.icons = nanotes.desktop.load_icons(mut sh) }
+        m.s.refocus = true
+    }
+    if !m.s.tab.is_door() && std.mem.replace(mut m.s.refocus, false) { m.s.put_focus(mut m.r) }
+    let changed = false
+    if m.r.find_slot(ui.app.MAIN) is .Some(slot) {
+        if move m.r.take_slot(slot) is .Some(lw) {
+            defer m.r.restore_slot(slot, move lw)
+            for p in std.mem.replace(mut m.pictures, []) { m.s.take_picture(mut lw.sh, p); changed = true }
+            let news = std.mem.replace(mut m.news, [])
+            if news.len() > 0 { changed = true }
+            let size = lw.session.scene.vp()
+            if m.s.work(mut lw.sh, size, news) { changed = true }
+            if m.s.open_first() { let _ = m.s.turn(mut lw.sh); changed = true }
+            if changed { m.s.drop_pictures(mut lw.sh) }
+        }
+    }
+    for q in std.mem.replace(mut m.s.sync.requests, []) { Js.ask(if q.errand is .Pull { 0 } else { 1 }, q.turn.to_u32(), q.url, q.body) }
+    for o in std.mem.replace(mut m.s.sync.orders, []) { match o { .Dial { turn, url, .. } => Js.dial(turn.to_u32(), url), .Say(text) => Js.say(text), .Hang => Js.hang() } }
+    for a in std.mem.replace(mut m.s.asks, []) { match a { .Open(url) => Js.open(url), .Picture(source) => Js.picture(source) } }
+    for (what, value) in std.mem.replace(mut m.s.tab.asks, []) { Js.tab(what, value) }
+    if m.s.save_soon() { changed = true }
+    if m.s.note.len() > 0 { m.s.config.note_path = m.s.note.clone() }
+    let now = nanotes.core.write_config(m.s.config)
+    if now != m.kept { m.kept = now.clone(); Js.keep(now) }
+    if changed { m.r.invalidate_all() }
+    true
+}
+
+/// Runs one turn. Returns 0 once the window is over.
+@export("nanotes_turn")
+pub fn turn(id: u64) -> u32 {
+    provide { Js, nako.native.Window, std.sys.Env.Empty, std.sys.MemFs(), std.sys.Process.Test } { provide { PageClock, PageRandom } {
+        std.hot.with_box_mut<Page, u32>(id) { mut p =>
+            std.sys.VolumeSwap.swap(mut p.disk)
+            let on = turn_page(mut p.main)
+            std.sys.VolumeSwap.swap(mut p.disk)
+            if on { 1 } else { 0 }
+        }
+    } }
+}
+
+/// 1 when closing the page would lose something the server doesn't have.
+@export("nanotes_unsent")
+pub fn unsent(id: u64) -> u32 {
+    provide { std.sys.MemFs() } {
+        std.hot.with_box_mut<Page, u32>(id) { mut p =>
+            std.sys.VolumeSwap.swap(mut p.disk)
+            let some = p.main.is_ready && p.main.s.has_unsent()
+            std.sys.VolumeSwap.swap(mut p.disk)
+            if some { 1 } else { 0 }
+        }
+    }
+}
+
+/// The answer to a request. `status` is 0 when none came.
+@export("nanotes_answer")
+pub fn answer(id: u64, errand: u32, turn: u32, status: u32, body: [u8]) {
+    std.hot.with_box_mut<Page, ()>(id) { mut p => p.main.news.push(.Answer { errand: if errand == 0 { .Pull } else { .Push }, turn: turn.to_u64(), status: status.to_u64(), body: std.text.from_utf8_lossy(body) }) }
+}
+
+@export("nanotes_heard")
+pub fn heard(id: u64, turn: u32, text: [u8]) {
+    std.hot.with_box_mut<Page, ()>(id) { mut p => p.main.news.push(.Said { turn: turn.to_u64(), text: std.text.from_utf8_lossy(text) }) }
+}
+
+@export("nanotes_down")
+pub fn down(id: u64, turn: u32) { std.hot.with_box_mut<Page, ()>(id) { mut p => p.main.news.push(.Down { turn: turn.to_u64(), refused: false }) } }
+
+/// Who is signed in, their devices and what the page has to say.
+@export("nanotes_tell")
+pub fn tell(id: u64, json: [u8]) {
+    std.hot.with_box_mut<Page, ()>(id) { mut p => p.main.s.hear_tab(std.text.from_utf8_lossy(json)); p.main.r.invalidate_all() }
+}
+
+/// A picture the browser read, at `pw` by `ph`. `w` and `h` are its own size.
+@export("nanotes_pictured")
+pub fn pictured(id: u64, source: [u8], w: u32, h: u32, pw: u32, ph: u32, rgba: [u8]) {
+    std.hot.with_box_mut<Page, ()>(id) { mut p => p.main.pictures.push(nanotes.desktop.Loaded { source: std.text.from_utf8_lossy(source), w, h, art: .Some(image.Image { w: pw, h: ph, pixels: rgba.to_vec() }) }) }
+}
