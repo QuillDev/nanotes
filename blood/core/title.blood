@@ -1,0 +1,39 @@
+/// How a note's first line names it and its file.
+namespace nanotes.core
+
+/// The first line without its heading marks.
+pub fn title_of(content: str) -> str {
+    let line = content.split("\n")[0].trim()
+    let at: u64 = 0
+    while at < line.len() && line.byte(at) == '#' { at += 1 }
+    let title = line[at..].trim()
+    if title.len() == 0 { "Untitled" } else { title }
+}
+
+priv fn is_kept(c: u32) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '(' || c == ')'
+}
+
+/// The title with only characters every file system takes, at most 96 long.
+pub fn file_stem(title: str) -> str {
+    let words: Vec<str> = []
+    let word: str = ""
+    for c in title.chars() {
+        if is_kept(c) { word.push("${title_char(c)}") } else if word.len() > 0 { words.push(std.mem.replace(mut word, "")) }
+    }
+    if word.len() > 0 { words.push(move word) }
+    let joined = std.text.join(words, " ")
+    let from: u64 = 0
+    let to = joined.len()
+    while from < to && joined.byte(from) == '.' { from += 1 }
+    while to > from && joined.byte(to - 1) == '.' { to -= 1 }
+    let stem = joined[from..to].trim()
+    if stem.len() == 0 { return "Untitled" }
+    stem[0..std.num.min(stem.len(), 96)].clone()
+}
+
+/// Only for the ASCII characters `is_kept` allows.
+priv fn title_char(c: u32) -> str { std.text.from_utf8_lossy([c.to_u8()]) }
+
+/// The name to try after `tries` taken ones.
+pub fn file_name(stem: str, tries: u64) -> str { if tries == 0 { "$stem.md" } else { "$stem $tries.md" } }

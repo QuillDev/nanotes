@@ -1,0 +1,50 @@
+/// One running copy per settings folder. Later ones hand it what they were asked to do and quit.
+namespace nanotes.desktop
+
+/// What another copy asked for. `token` lets the window come forward on Wayland.
+pub struct Call { pub toggles: bool, pub token: str }
+
+pub linear struct Line { priv lock: std.sys.Fs.Lock, priv socket: Option<std.os.Fd>, priv path: str }
+
+/// Becomes the running copy, or gives nothing when there already is one.
+pub fn Line.open(folder: str) -> Option<Line> needs { std.sys.Fs, std.sys.Unix, std.sys.Net } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(folder)?
+    let path = std.path.join(folder, "nanotes.sock")
+    let lock = match move std.sys.Fs.try_lock_path(path)? { .Some(l) => l, .None => return .None }
+    // Only a copy that is gone can have left this, since the lock is ours.
+    let _ = try std.sys.Fs.remove(path)
+    let made = try std.sys.Unix.listen_with_mode(path, 8, 384)
+    let socket: Option<std.os.Fd> = match move made { .Ok(fd) => .Some(move fd), .Err(_) => .None }
+    if socket is .Some(fd) { let _ = try std.sys.Net.set_nonblocking(fd, true) }
+    .Some(Line { lock, socket, path })
+}
+
+pub fn Line.close(move l: Line) needs { std.sys.Fs, std.sys.Net } {
+    let Line { lock, socket, path } = move l
+    if move socket is .Some(fd) { std.sys.Net.close_quiet(move fd); let _ = try std.sys.Fs.remove(path) }
+    std.sys.Fs.Lock.release(move lock)
+}
+
+/// A call that has come in, without waiting for one.
+pub fn Line.next(l: Line) -> Option<Call> needs { std.sys.Net, std.sys.Clock } {
+    let .Some(socket) = l.socket else { return .None }
+    let got = try std.sys.Net.accept_nonblocking(socket)
+    let fd = match move got { .Ok(fd) => fd, .Err(_) => return .None }
+    defer std.sys.Net.close_quiet(move fd)
+    let bytes = std.bytes.Bytes.new()
+    let until = std.sys.Clock.now() + 100_000_000
+    while std.sys.Clock.now() < until && bytes.len() < 4096 {
+        let n: Option<u64> = try { .Some(std.sys.Net.recv(fd, mut bytes)?) } catch { std.sys.IoError { kind, .. } => if kind is .WouldBlock { .None } else { .Some(0) } }
+        if n == .Some(0) { break }
+        if n is .None { std.sys.Clock.sleep(std.time.millis(1)) }
+    }
+    let said = std.text.from_utf8_lossy(bytes.view_of()).split("\n")
+    if said.len() < 3 || !(said[0] == "toggle" || said[0] == "show") { return .None }
+    .Some(Call { toggles: said[0] == "toggle", token: said[1].clone() })
+}
+
+pub fn call(folder: str, c: Call) -> bool needs { std.sys.Unix, std.sys.Net } {
+    let fd = match move (try std.sys.Unix.connect(std.path.join(folder, "nanotes.sock"))) { .Ok(fd) => fd, .Err(_) => return false }
+    defer std.sys.Net.close_quiet(move fd)
+    (try std.sys.Net.send(fd, std.bytes.of_str("${if c.toggles { "toggle" } else { "show" }}\n${c.token}\n"))).is_ok()
+}

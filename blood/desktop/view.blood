@@ -1,0 +1,236 @@
+/// Draws the window.
+namespace nanotes.desktop
+
+pub fn ink(rgb: u32, a: f32 = 1.0) -> ui.Color { ui.Color.from_rgb(rgb, a) }
+
+priv fn rect(mut v: ui.View<Msg>, at: ui.Rect, fill: ui.Color, radius: f32 = 0.0, border: Option<ui.Color> = .None) {
+    let _ = v.paint_rect(ui.PaintRect { at, fill, radius, border_w: if border is .Some(_) { 1.0 } else { 0.0 }, border_color: border ?? ui.Color.clear() })
+}
+
+priv fn words(mut v: ui.View<Msg>, text: str, x: f32, y: f32, w: f32, h: f32, size: f32, face: u8, color: ui.Color, align: ui.TextAlign = .Left) {
+    let line = size * 1.5
+    let _ = v.paint_text(text, ui.PaintText { at: ui.Rect.new(x, y + (h - line) / 2.0, w, line), color, font: ui.Font.aligned(size, face, align) })
+}
+
+priv fn edit_op(key: ui.KeyIn, m: ui.Mods) -> Option<EditOp> {
+    let mac = std.os.target() is .MacOs
+    let word = if mac { m.opt } else { m.cmd }
+    let ends = mac && m.cmd
+    match key {
+        .Enter => .Some(.Newline),
+        .Tab => .Some(.Tab),
+        .Space => if m.cmd || m.ctrl || m.opt { .None } else { .Some(.Type(" ")) },
+        .Backspace => .Some(.Erase(if ends { .LineStart } else if word { .WordLeft } else { .Left })),
+        .Delete => .Some(.Erase(if word { .WordRight } else { .Right })),
+        .Left => .Some(.Go { step: if ends { .LineStart } else if word { .WordLeft } else { .Left }, extend: m.shift }),
+        .Right => .Some(.Go { step: if ends { .LineEnd } else if word { .WordRight } else { .Right }, extend: m.shift }),
+        .Up => .Some(.Go { step: if ends { .Start } else { .Up }, extend: m.shift }),
+        .Down => .Some(.Go { step: if ends { .End } else { .Down }, extend: m.shift }),
+        .PageUp => .Some(.Go { step: .PageUp, extend: m.shift }),
+        .PageDown => .Some(.Go { step: .PageDown, extend: m.shift }),
+        .Home => .Some(.Go { step: if m.cmd { .Start } else { .LineStart }, extend: m.shift }),
+        .End => .Some(.Go { step: if m.cmd { .End } else { .LineEnd }, extend: m.shift }),
+        .Char { ch } => if !m.cmd { .None } else { match ch {
+            'a' => .Some(.All), 'c' => .Some(.Copy), 'x' => .Some(.Cut), 'v' => .Some(.Paste),
+            'z' => .Some(if m.shift { .Redo } else { .Undo }), 'y' => .Some(.Redo), _ => .None,
+        } },
+        _ => .None,
+    }
+}
+
+priv fn edit_reply(e: ui.InputEvent, pressed: bool, listing: bool) -> ui.Reply<Msg> {
+    if listing && e.kind is .Key { key, .. } {
+        match key {
+            .Down => return .Send(.Edit(.MenuStep(true))), .Up => return .Send(.Edit(.MenuStep(false))),
+            .Enter | .Tab => return .Send(.Edit(.MenuTake(.None))), .Escape => return .Send(.Edit(.MenuClose)), _ => (),
+        }
+    }
+    match e.kind {
+        .Down { button, clicks } => if button is .Left { .Send(.Edit(.Press { x: e.x, y: e.y, clicks, extend: e.mods.shift, follow: e.mods.cmd })) } else { .Pass },
+        .Move => if pressed { .Send(.Edit(.Drag { x: e.x, y: e.y })) } else { .Pass },
+        .Up { .. } | .Cancel => .Send(.Edit(.Release)),
+        .Wheel { dy, .. } => .Send(.Edit(.Wheel(dy))),
+        .Key { key, .. } => if edit_op(key, e.mods) is .Some(op) { .Send(.Edit(op.clone())) } else { .Pass },
+        .Text { text } => .Send(.Edit(.Type(text.clone()))),
+        .Composing { text, .. } => .Send(.Edit(.Mark(text.clone()))),
+        .Focus => .Send(.Edit(.Focus(true))),
+        .Blur => .Send(.Edit(.Focus(false))),
+        _ => .Pass,
+    }
+}
+
+pub fn note_id() -> ui.Id { ui.Id.root().child("root").child("all").child("note") }
+pub fn search_id() -> ui.Id { ui.Id.root().child("root").child("search").child("panel").child("query") }
+
+priv fn draw_note(s: State, mut v: ui.View<Msg>) {
+    v.stack("note", ui.Box { h: .Fixed(s.view_h()), style: v.style(ui.Style { clip_children: true, tab_stop: .Stop }) }) { mut v =>
+        let (left, up) = (PAD_X, PAD_Y - s.top)
+        let view = s.view_h()
+        let card = ink(0x0c0a12)
+        let edge = ink(PINK, 0.5)
+        // Cards first, then the selection, then what is written on them.
+        for i in 0..s.page.rows.len() {
+            let r = s.page.rows[i]
+            if !(r.kind is .Head { .. }) { continue }
+            let end = r.y + r.h + 10.0
+            let k = i + 1
+            while k < s.page.rows.len() && s.page.rows[k].kind is .Code { .. } { end = s.page.rows[k].y + s.page.rows[k].h; k += 1 }
+            if end + up > 0.0 && r.y + up < view { rect(mut v, ui.Rect.new(left, r.y + up, s.room, end - r.y), card, 8.0, .Some(edge)) }
+        }
+        for o in s.others { for c in o.chosen { rect(mut v, ui.Rect.new(c.x + left, c.y + up, c.w, c.h), ink(o.rgb, 0.24), 2.0) } }
+        for c in s.chosen { rect(mut v, ui.Rect.new(c.x + left, c.y + up, c.w, c.h), ink(PINK, 0.28), 2.0) }
+        for r in s.page.rows {
+            if r.y + r.h + up < 0.0 || r.y + up > view { continue }
+            let h = std.num.min(r.h, 33.0)
+            if r.box is .Some(b) {
+                let done = s.pad.lines[r.line].is_done
+                rect(mut v, ui.Rect.new(left + b, r.y + up + (h - 14.0) / 2.0, 14.0, 14.0), if done { ink(PINK) } else { ink(WHITE, 0.04) }, 4.0, .Some(if done { ink(PINK) } else { ink(WHITE, 0.32) }))
+                if done { words(mut v, "✓", left + b, r.y + up, 14.0, h, 10.0, SANS_BOLD, ink(0x09090b), .Center) }
+            }
+            if r.dot is .Some(d) { rect(mut v, ui.Rect.new(left + d, r.y + up + h / 2.0 - 2.0, 5.0, 5.0), ink(BRIGHT), 2.5) }
+            if r.kind is .Head { lang } {
+                words(mut v, head_label(lang), left + CODE_PAD, r.y + up, s.room - 60.0, r.h, 10.0, SANS_BOLD, ink(MUTED))
+                words(mut v, "×", left + s.room - 28.0, r.y + up, 16.0, r.h, 14.0, SANS, ink(MUTED), .Center)
+            }
+            for p in r.pieces {
+                words(mut v, p.text, left + p.x, r.y + up, p.w + 4.0, h, p.size, p.face, ink(if p.is_link { BRIGHT } else { p.ink }))
+                if p.is_link { rect(mut v, ui.Rect.new(left + p.x, r.y + up + h / 2.0 + p.size * 0.5, p.w, 1.0), ink(BRIGHT, 0.7)) }
+            }
+        }
+        if s.pad.text.len() == 0 && s.mark.len() == 0 { words(mut v, "Start typing…", left, up, 300.0, 28.0, BODY, SANS, ink(FAINT)) }
+        if s.mark.len() > 0 { words(mut v, s.mark, left + s.caret.x, s.caret.y + up, s.room, s.caret.h, BODY, SANS, ink(BRIGHT)) }
+        else if s.is_focused && s.is_lit { rect(mut v, ui.Rect.new(left + s.caret.x, s.caret.y + up, s.caret.w, s.caret.h), ink(BRIGHT)) }
+        for o in s.others {
+            rect(mut v, ui.Rect.new(left + o.caret.x, o.caret.y + up, 2.0, o.caret.h), ink(o.rgb))
+            let tag = ui.Rect.new(left + std.num.max(std.num.min(o.caret.x, s.room - o.w), 0.0), o.caret.y + up - 13.0, o.w, 14.0)
+            rect(mut v, tag, ink(o.rgb, 0.92), 4.0)
+            words(mut v, o.name, tag.x + 5.0, tag.y, o.w, 14.0, 10.0, SANS_BOLD, ink(0x09090b))
+        }
+        for i in 0..s.page.rows.len() {
+            let r = s.page.rows[i]
+            if r.kind is .Picture { source, w } && r.y + r.h + up > 0.0 && r.y + up < view && s.pictures.lookup(source) is .Some(p) {
+                let y = r.y + up + 6.0
+                let h = r.h - 14.0
+                // One cut off at the top hangs from the bottom of what is left.
+                if y + h <= 0.0 { continue }
+                v.row_ix(i, ui.Box { h: .Fixed(y + h), align: .End, pad: ui.Insets { left, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => v.image("picture", ui.Size { w, h }, p.id) }
+            }
+        }
+    }
+    let pressed = s.is_pressed
+    let listing = s.menu.kind is .Paths { .. }
+    v.on_input { move e => edit_reply(e, pressed, listing) }
+}
+
+priv fn draw_bar(s: State, mut v: ui.View<Msg>) {
+    v.stack("bar", ui.Box { h: .Fixed(BAR_H) }) { mut v =>
+        let w = std.num.min(s.w * 0.46, 200.0)
+        rect(mut v, ui.Rect.new((s.w - w) / 2.0, 7.0, w, 30.0), ink(0x17171b, 0.9), 15.0, .Some(ink(WHITE, 0.08)))
+        let title = nanotes.core.title_of(s.pad.text)
+        words(mut v, if s.problem.len() > 0 { s.problem } else { title }, (s.w - w) / 2.0 + 14.0, 7.0, w - 28.0, 30.0, 12.5, SANS_BOLD, ink(if s.problem.len() > 0 { 0xff8aa9 } else { TEXT }), .Center)
+        if !s.is_searching {
+            v.col("find", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: (s.w - w) / 2.0, top: 7.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                v.button_box("open", "", .Fixed(w), .Fixed(30.0), v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(ink(WHITE, 0.05)), radius: 15.0 }), .Search)
+                v.describe(0, "Search notes")
+            }
+        }
+        v.row("actions", ui.Box { h: .Fill, justify: .End, align: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: 12.0, bottom: 0.0 } }) { mut v =>
+            v.button_box("new", "+", .Fixed(28.0), .Fixed(28.0), v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(ink(0x17171b)), color: .Some(ink(MUTED)), hover_color: .Some(ink(BRIGHT)), radius: 7.0, font: ui.Font.aligned(18.0, SANS, .Center) }), .New)
+            v.describe(0, "New note")
+        }
+    }
+    nako.ui.drag_window(mut v, s.grabbed, { op => Msg.Frame(op) })
+}
+
+priv fn icon_button(mut v: ui.View<Msg>, key: str, label: str, icon: ui.ImageId, move msg: Msg) {
+    v.row(key, ui.Box { w: .Fixed(22.0), h: .Fixed(22.0), align: .Center, justify: .Center, style: v.style(ui.Style { hover_bg: .Some(ink(WHITE, 0.1)), radius: 6.0 }) }) { mut v =>
+        v.on_click(move msg)
+        v.describe(0, label)
+        v.image("icon", ui.Size { w: 13.0, h: 13.0 }, icon)
+    }
+}
+
+priv const ROW_H: f32 = 29.0
+
+/// The search, grown down from the title over the note.
+priv fn draw_search(s: State, mut v: ui.View<Msg>) {
+    let w = std.num.min(s.w * 0.5, 290.0)
+    let rows = std.num.max(s.found.len(), 1)
+    let shown = std.num.min(rows, 5)
+    // Keeps the picked row in view.
+    let first = if s.picked >= shown { s.picked + 1 - shown } else { 0 }
+    v.col("search", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: (s.w - w) / 2.0, top: 7.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        let look = ui.Style { overlay: true, bg: .Some(ink(0x171923)), radius: 15.0, border_w: 1.0, border: .Some(ink(WHITE, 0.12)), shadow_blur: 40.0, shadow_dy: 16.0, shadow_alpha: 0.6, clip_children: true }
+        v.col("panel", ui.Box { w: .Fixed(w), h: .Fixed(40.0 + shown.to_f32() * ROW_H), pad: ui.Insets { left: 6.0, top: 2.0, right: 6.0, bottom: 6.0 }, style: v.style(look) }) { mut v =>
+            let plain = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear()), border: .Some(ui.Color.clear()), color: .Some(ink(WHITE)), font: ui.Font.sized(12.5, SANS), pad: ui.Insets.xy(8.0, 0.0) })
+            v.field("query", "Search notes", s.query, ui.FieldSpec { h: .Fixed(27.0), style: plain }, { move text => Msg.Query(move text) })
+            v.on_key(.Down, ui.Mods {}, .Step(true))
+            v.on_key(.Up, ui.Mods {}, .Step(false))
+            v.on_key(.Enter, ui.Mods {}, .OpenPicked)
+            v.spacer("gap", .Fill, .Fixed(5.0))
+            if s.found.len() == 0 { v.text("none", "No notes found", v.style(ui.Style { color: .Some(ink(MUTED)), font: ui.Font.sized(12.0, SANS), pad: ui.Insets.xy(8.0, 5.0) })) }
+            for i in first..std.num.min(first + shown, s.found.len()) {
+                let e = s.found[i].clone()
+                let is_pinned = s.config.pinned.contains(e.path)
+                v.row_ix(i, ui.Box { h: .Fixed(ROW_H - 1.0), align: .Center, gap: 2.0, style: v.style(ui.Style { bg: .Some(if i == s.picked { ink(PINK, 0.22) } else { ui.Color.clear() }), radius: 6.0 }) }) { mut v =>
+                    v.button_box("title", e.title, .Fill, .Fill, v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(ink(WHITE, 0.04)), color: .Some(ink(WHITE)), radius: 6.0, font: ui.Font.sized(13.0, SANS), pad: ui.Insets.xy(8.0, 0.0) }), .Open(e.path.clone()))
+                    icon_button(mut v, "pin", if is_pinned { "Unpin note" } else { "Pin note" }, s.icons.of(if is_pinned { .Pinned } else { .Pin }), .Pin(e.path.clone()))
+                    icon_button(mut v, "trash", "Delete note", s.icons.of(.Trash), .Trash(e.path.clone()))
+                }
+            }
+        }
+    }
+}
+
+pub fn menu_id() -> ui.Id { ui.Id.root().child("root").child("menu").child("panel").child("query") }
+
+priv fn draw_menu(s: State, mut v: ui.View<Msg>) {
+    let is_lang = s.menu.kind is .Languages { .. }
+    let w: f32 = if is_lang { 240.0 } else { 280.0 }
+    let shown = std.num.min(std.num.max(s.menu.rows.len(), 1), if is_lang { 5 } else { 7 })
+    let first = if s.menu.picked >= shown { s.menu.picked + 1 - shown } else { 0 }
+    let h = 12.0 + shown.to_f32() * ROW_H + if is_lang { 34.0 } else { 0.0 }
+    let (x, top, below) = (PAD_X + if is_lang { 0.0 } else { s.caret.x }, s.caret.y, s.caret.y + s.caret.h + 6.0)
+    if s.menu.kind is .Languages { line } { for r in s.page.rows { if r.line == line && r.kind is .Head { .. } { top = r.y; below = r.y + r.h } } }
+    let up = BAR_H + PAD_Y - s.top
+    let y = if below + up + h + 8.0 <= s.h { below + up } else { std.num.max(top + up - h - 4.0, 8.0) }
+    if is_lang {
+        v.rect("behind", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()), tab_stop: .Skip }) })
+        v.on_click(.Edit(.MenuClose))
+    }
+    v.col("menu", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: std.num.clamp(x, 8.0, std.num.max(s.w - w - 8.0, 8.0)), top: y, right: 0.0, bottom: 0.0 } }) { mut v =>
+        let look = ui.Style { overlay: true, blocks_input: false, bg: .Some(ink(if is_lang { 0x171923 } else { 0x08080b })), radius: 12.0, border_w: 1.0, border: .Some(ink(WHITE, 0.12)), shadow_blur: 36.0, shadow_dy: 14.0, shadow_alpha: 0.55, clip_children: true }
+        v.col("panel", ui.Box { w: .Fixed(w), h: .Fixed(h), pad: ui.Insets.all(6.0), style: v.style(look) }) { mut v =>
+            if is_lang {
+                let fill = ink(0x0f1017)
+                let box = v.style(ui.Style { bg: .Some(fill), hover_bg: .Some(fill), pressed_bg: .Some(fill), border_w: 1.0, border: .Some(ink(WHITE, 0.12)), pressed_border: .Some(ink(PINK, 0.6)), color: .Some(ink(TEXT)), radius: 8.0, font: ui.Font.sized(13.0, SANS), pad: ui.Insets.xy(9.0, 0.0) })
+                v.field("query", "Search languages", s.menu.query, ui.FieldSpec { h: .Fixed(28.0), style: box }, { move text => Msg.Edit(.MenuQuery(move text)) })
+                v.on_key(.Down, ui.Mods {}, .Edit(.MenuStep(true)))
+                v.on_key(.Up, ui.Mods {}, .Edit(.MenuStep(false)))
+                v.on_key(.Enter, ui.Mods {}, .Edit(.MenuTake(.None)))
+                v.spacer("gap", .Fill, .Fixed(6.0))
+            }
+            for i in first..std.num.min(first + shown, s.menu.rows.len()) {
+                let row = v.style(ui.Style { bg: .Some(if i == s.menu.picked { ink(PINK, 0.28) } else { ui.Color.clear() }), hover_bg: .Some(ink(PINK, 0.18)), color: .Some(ink(TEXT)), radius: 6.0, font: ui.Font.sized(12.5, SANS), pad: ui.Insets.xy(8.0, 0.0) })
+                v.row_ix(i, ui.Box { h: .Fixed(ROW_H), align: .Center }) { mut v => v.button_box("row", s.menu.rows[i].label, .Fill, .Fixed(27.0), row, .Edit(.MenuTake(.Some(i)))) }
+            }
+        }
+        v.on_input { move e => if e.kind is .Wheel { dy, .. } { .Send(.Edit(.MenuStep(dy > 0.0))) } else { .Pass } }
+    }
+}
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    v.key(.Hotkey { id: 1 }, ui.Mods {}, .Hot)
+    v.key(.Escape, ui.Mods {}, .Escape)
+    v.key(.Char { ch: 'p' }, ui.Mods { cmd: true }, .Search)
+    v.key(.Char { ch: 'q' }, ui.Mods { cmd: true }, .Hide)
+    v.key(.Char { ch: 'n' }, ui.Mods { cmd: true }, .New)
+    v.key(.Char { ch: 'o' }, ui.Mods { cmd: true }, .Settings)
+    v.stack("root", ui.Box { h: .Fill }) { mut v =>
+        v.col("all", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.over_srgb(ui.Color.over_srgb(ink(0x09090b), ink(tint_rgb(s.config.tint)), s.config.opacity.to_f32()), ink(WHITE), (s.config.blur / 40.0 * 0.05).to_f32())) }) }) { mut v =>
+            draw_bar(s, mut v)
+            if s.settings.is_open { draw_settings(s, mut v) } else { draw_note(s, mut v) }
+        }
+        if s.is_searching { draw_search(s, mut v) } else if s.menu.is_open() && !s.settings.is_open { draw_menu(s, mut v) }
+    }
+}

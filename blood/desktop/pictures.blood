@@ -1,0 +1,86 @@
+/// Pictures in notes, read away from the window so a big one can't hold up typing.
+namespace nanotes.desktop
+
+pub enum Ask { Picture(str), Open(str) }
+
+/// `art` is missing when the picture can't be read. `w` and `h` are its own size.
+pub struct Loaded { pub source: str, pub w: u32, pub h: u32, pub art: Option<image.Image> }
+
+@derive(Copy)
+pub struct Picture { pub id: ui.ImageId, pub w: f32, pub h: f32 }
+
+priv const MOST_BYTES: u64 = 67_108_864
+/// Twice the largest it is shown, for sharp screens.
+priv const MOST_W: f64 = 1600.0
+priv const MOST_H: f64 = 720.0
+
+/// Turned upright by its EXIF orientation.
+priv fn upright(move a: image.Image, turn: u8) -> image.Image {
+    if turn == 1 { return a }
+    let (w, h) = (a.w.to_u64(), a.h.to_u64())
+    let (nw, nh) = if turn > 4 { (h, w) } else { (w, h) }
+    let px: Vec<u8> = Vec.with_capacity(a.pixels.len())
+    for y in 0..nh {
+        for x in 0..nw {
+            let (sx, sy) = match turn {
+                2 => (w - 1 - x, y), 3 => (w - 1 - x, h - 1 - y), 4 => (x, h - 1 - y), 5 => (y, x),
+                6 => (y, h - 1 - x), 7 => (w - 1 - y, h - 1 - x), _ => (w - 1 - y, x),
+            }
+            let at = (sy * w + sx) * 4
+            for k in 0..4u64 { px.push(a.pixels[at + k]) }
+        }
+    }
+    image.Image { w: nw.to_u32(), h: nh.to_u32(), pixels: move px }
+}
+
+priv const MOST_HOPS: u64 = 5
+
+/// A picture on the web. It follows redirects, but never from https to http.
+priv fn fetch(source: str) -> Option<Vec<u8>> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, http.Tls, http.HostLookup } {
+    let url = source.clone()
+    for _ in 0..MOST_HOPS {
+        let r = http.ClientRequest.get(url).with_max_response_bytes(MOST_BYTES).with_timeout(http.ClientTimeout { total_ms: 30_000 })
+        let a = (try nako_tls.ask(r)).ok()?
+        if a.status == 200 { return .Some(a.body.clone()) }
+        if a.status < 300 || a.status > 399 { return .None }
+        let to = a.headers.get("Location")?
+        let next = ((try std.url.resolve(url, to)).ok()?).href()
+        if !nanotes.core.is_web(next) || (url.starts_with("https://") && !next.starts_with("https://")) { return .None }
+        url = next
+    }
+    .None
+}
+
+/// From the web, or a file under the home folder, as the Electron app allows.
+priv fn load(source: str, home: str) -> Loaded needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, http.Tls, http.HostLookup } {
+    let none = Loaded { source: source.clone(), w: 0, h: 0, art: .None }
+    let bytes: Vec<u8> = if nanotes.core.is_web(source) { fetch(source) ?? return none } else {
+        let path = std.path.normalize(in_home(source, home))
+        if home.len() == 0 || !path.starts_with("$home/") { return none }
+        std.bytes.Bytes.into_vec((try std.sys.Fs.read_regular_bounded(path, MOST_BYTES)).ok() ?? return none)
+    }
+    let raw = (try image.decode(bytes.view_of(), image.Caps {})).ok() ?? return none
+    let a = upright(move raw, nanotes.core.photo_turn(bytes.view_of()))
+    let (w, h) = (a.w, a.h)
+    if w == 0 || h == 0 { return none }
+    let scale = std.num.min(MOST_W / w.to_f64(), MOST_H / h.to_f64())
+    if scale < 1.0 {
+        let small = try image.resize(a, std.num.max((w.to_f64() * scale).to_u32(), 1), std.num.max((h.to_f64() * scale).to_u32(), 1))
+        a = match move small { .Ok(x) => x, .Err(_) => return none }
+    }
+    Loaded { source: source.clone(), w, h, art: .Some(move a) }
+}
+
+/// Opens a link in the browser, or a file in whatever shows its kind.
+priv fn open_target(target: str, home: str) needs { nako.native.Files, std.sys.Process } {
+    if nanotes.core.is_web(target) { let _ = nako.platform.open_link(target); return }
+    let command = std.sys.Command { args: [in_home(target, home)], timeout_ns: 10_000_000_000, ..std.sys.command("xdg-open") }
+    let _ = try { let _ = std.sys.Process.run(command)?; true } catch { _ => false }
+}
+
+/// Answers until `asks` closes. A thread can't look up `home` itself.
+pub fn answer(asks: std.sync.Channel<Ask>, news: std.sync.Channel<Loaded>, home: str) needs { nako.native.Files, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, http.Tls, http.HostLookup } {
+    while (try asks.recv()).ok() is .Some(ask) {
+        match ask { .Picture(source) => { let _ = news.send(load(source, home)) }, .Open(target) => open_target(target, home) }
+    }
+}

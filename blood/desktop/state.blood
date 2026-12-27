@@ -1,0 +1,383 @@
+/// What the window shows, and what each input does to it.
+namespace nanotes.desktop
+
+pub enum Motion { Left, Right, WordLeft, WordRight, Up, Down, PageUp, PageDown, LineStart, LineEnd, Start, End }
+
+/// Inputs to the note. They wait until the window can measure text.
+pub enum EditOp {
+    Type(str), Mark(str), Newline, Tab
+    Go { step: Motion, extend: bool }
+    Erase(Motion), All, Copy, Cut, Paste, Undo, Redo
+    Press { x: f32, y: f32, clicks: u32, extend: bool, follow: bool }
+    Drag { x: f32, y: f32 }
+    Release, Wheel(f32), Focus(bool), Unwrap(u64)
+    /// `Take` without a row takes the picked one.
+    MenuQuery(str), MenuStep(bool), MenuTake(Option<u64>), MenuClose
+}
+
+pub enum Msg {
+    Edit(EditOp), Frame(nako.ui.FrameOp), New, Hide, Escape, Hot, Call(Call), Tick
+    Search, Query(str), Step(bool), OpenPicked, Open(str), Pin(str), Trash(str)
+    Settings, Set(Setting)
+}
+
+pub struct State {
+    pub config: nanotes.core.Config = nanotes.core.Config {}
+    pub root: str = ""
+    /// Empty until a new note is first saved.
+    pub note: str = ""
+    pub saved: str = ""
+    pub changed_at: u64 = 0
+    pub problem: str = ""
+    pub pad: nanotes.core.Pad = nanotes.core.Pad.new("")
+    pub ops: Vec<EditOp> = []
+    /// Text an input method is still composing.
+    pub mark: str = ""
+    pub page: Page = Page {}
+    pub laid: str = ""
+    pub room: f32 = 0.0
+    pub top: f32 = 0.0
+    pub goal: f32 = -1.0
+    pub is_focused: bool = false
+    pub is_pressed: bool = false
+    pub blink_from: u64 = 0
+    pub is_lit: bool = true
+    pub caret: ui.Rect = ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+    pub chosen: Vec<ui.Rect> = []
+    pub others: Vec<Other> = []
+    pub menu: Menu = Menu {}
+    /// By their source as written. One that can't be shown has no width.
+    pub pictures: Map<str, Picture> = Map.new()
+    pub asks: Vec<Ask> = []
+    pub w: f32 = 560.0
+    pub h: f32 = 760.0
+    pub visible: bool = true
+    pub grabbed: Option<(f32, f32)> = .None
+    pub acts: Vec<ui.WindowAct> = []
+    /// Set to bring the window forward, with the token that allows it or nothing.
+    pub raise: Option<str> = .None
+    /// When it was asked forward while open, until it has the keyboard.
+    pub raised_at: Option<u64> = .None
+    pub reopens: bool = false
+    /// Whether the window has the keyboard, wherever in it.
+    pub is_front: bool = false
+    pub icons: Icons = Icons {}
+    pub settings: Settings = Settings {}
+    pub sync: Sync = Sync {}
+    pub is_searching: bool = false
+    pub query: str = ""
+    pub found: Vec<Entry> = []
+    pub picked: u64 = 0
+    /// Set when the keyboard should go to the search or back to the note.
+    pub refocus: bool = false
+}
+
+pub const BAR_H: f32 = 44.0
+pub const PAD_X: f32 = 42.0
+pub const PAD_Y: f32 = 30.0
+priv const BLINK_NS: u64 = 530_000_000
+/// The caret stays lit after this long, so an idle window stops drawing.
+priv const BLINK_FOR_NS: u64 = 10_000_000_000
+
+pub fn State.view_h(s: State) -> f32 { std.num.max(s.h - BAR_H, 1.0) }
+
+pub fn State.open(mut s: State, note: str, text: str) {
+    s.note = note.clone()
+    s.saved = text.clone()
+    s.pad = nanotes.core.Pad.new(text)
+    // The old rows point at lines this note may not have, and it can be drawn before it is laid out.
+    s.page = Page {}
+    s.laid = ""
+    s.room = 0.0
+    s.top = 0.0
+    s.goal = -1.0
+    s.mark = ""
+    s.menu = Menu {}
+    // One that couldn't be shown gets another try.
+    for source in s.pictures.keys_view().to_vec() { if s.pictures.lookup(source) is .Some(p) && p.id.is_none() { let _ = s.pictures.remove(source) } }
+}
+
+/// Saves what was typed. A problem stays on show until the next save works.
+pub fn State.save(mut s: State) needs { std.sys.Fs } {
+    if s.pad.text == s.saved { return }
+    match try write_note(s.root, s.note, s.pad.text) {
+        .Ok(name) => { s.moved_file(s.note.clone(), name); let is_new = s.note.len() == 0; for p in mut s.config.pinned { if p == s.note { p = name.clone() } }; s.note = name.clone(); s.saved = s.pad.text.clone(); s.problem = ""; s.sync_in(if is_new { 0 } else { 800_000_000 }) },
+        .Err(e) => s.problem = e.why.clone(),
+    }
+}
+
+/// Lists the notes for the search, pinned ones first.
+priv fn State.find(mut s: State) needs { std.sys.Fs } {
+    let all = list_notes(s.root, s.query)
+    s.found = [e.clone() for e in all if s.config.pinned.contains(e.path)]
+    for e in all { if !s.config.pinned.contains(e.path) { s.found.push(e.clone()) } }
+    s.picked = 0
+}
+
+priv fn State.call(mut s: State, c: Call) needs { std.sys.Fs } {
+    if c.toggles && s.visible && s.is_front { s.save(); s.visible = false } else {
+        s.raised_at = if s.visible { .Some(std.perf.now_ns()) } else { .None }
+        s.visible = true
+        s.raise = .Some(c.token.clone())
+    }
+}
+
+/// Some desktops, like Hyprland, ignore an open window that asks to come forward but focus a new one. So it closes for a turn.
+pub fn State.come_forward(mut s: State) {
+    if std.mem.replace(mut s.reopens, false) { s.visible = true; return }
+    if !s.visible { s.raised_at = .None; return }
+    let .Some(at) = s.raised_at else { return }
+    if s.is_front { s.raised_at = .None } else if std.perf.now_ns() - at > 200_000_000 { s.raised_at = .None; s.visible = false; s.reopens = true }
+}
+
+priv fn State.end_search(mut s: State) { s.is_searching = false; s.query = ""; s.refocus = true }
+
+/// Leaves the note on show if it couldn't be saved.
+priv fn State.show(mut s: State, note: str) needs { std.sys.Fs } {
+    s.save()
+    if s.problem.len() > 0 { return }
+    match try read_note(s.root, note) { .Ok(text) => s.open(note, text), .Err(e) => s.problem = e.why.clone() }
+    s.end_search()
+}
+
+pub fn update(mut s: State, move msg: Msg) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if s.settings.is_open && msg is .New | .Search | .Escape | .Hide { s.close_settings(); if msg is .Escape { return } }
+    if s.menu.is_open() && !(msg is .Edit(_) | .Tick | .Frame(_) | .Call(_)) { s.menu = Menu {}; s.refocus = true; if msg is .Escape { return } }
+    match move msg {
+        .Edit(op) => s.ops.push(move op),
+        .Frame(op) => match op { .Act(a) => { s.grabbed = .None; s.acts.push(a) }, .Grab(at) => s.grabbed = at, .Close => { s.save(); s.visible = false } },
+        .New => { s.save(); if s.problem.len() == 0 { s.open("", "") }; s.end_search() },
+        .Escape => if s.is_searching { s.end_search() } else { s.save(); s.visible = false },
+        .Settings => if s.settings.is_open { s.close_settings() } else { s.end_search(); s.open_settings() },
+        .Set(what) => s.set(move what),
+        .Search => if s.is_searching { s.end_search() } else { s.save(); s.is_searching = true; s.query = ""; s.refocus = true; s.find() },
+        .Query(text) => { s.query = text.clone(); s.find() },
+        .Step(down) => if down { if s.picked + 1 < s.found.len() { s.picked += 1 } } else if s.picked > 0 { s.picked -= 1 },
+        .OpenPicked => if s.picked < s.found.len() { let note = s.found[s.picked].path.clone(); s.show(note) },
+        .Open(note) => s.show(note),
+        .Pin(note) => {
+            if s.config.pinned.contains(note) { s.config.pinned = [p.clone() for p in s.config.pinned if p != note] } else { s.config.pinned.push(note.clone()) }
+            s.sync_in(250_000_000)
+            s.find()
+        },
+        .Trash(note) => {
+            match try delete_note(s.root, note) {
+                .Ok(_) => {
+                    s.dropping(note)
+                    s.config.pinned = [p.clone() for p in s.config.pinned if p != note]
+                    // Saving it again would bring it back.
+                    if s.note == note { s.open("", "") }
+                },
+                .Err(e) => s.problem = e.why.clone(),
+            }
+            s.find()
+        },
+        .Hide => { s.save(); s.visible = false },
+        .Hot => s.call(Call { toggles: true, token: "" }),
+        .Call(c) => s.call(c),
+        .Tick => (),
+    }
+}
+
+priv fn State.target(mut s: State, sh: ui.Window, step: Motion) -> u64 needs { ui.WindowHost } {
+    let at = s.pad.caret
+    let rows: f32 = match step {
+        .Left => return s.pad.left_of(at),
+        .Right => return s.pad.right_of(at),
+        .WordLeft => return s.pad.word_left(at),
+        .WordRight => return s.pad.word_right(at),
+        .Start => return s.pad.settle(0, true),
+        .End => return s.pad.settle(s.pad.text.len(), false),
+        .LineStart => return s.pad.settle(s.page.rows[s.page.row_of(at)].at.from, true),
+        .LineEnd => { let i = s.page.row_of(at); return s.pad.settle(s.page.rows[i].at_x(sh, s.pad.text, 1000000.0, s.wraps(i)), false) },
+        .Up => -1.0, .Down => 1.0,
+        .PageUp => 0.0 - s.view_h() / 28.0, .PageDown => s.view_h() / 28.0,
+    }
+    let i = s.page.row_of(at)
+    let row = s.page.rows[i].clone()
+    if s.goal < 0.0 { s.goal = row.x_of(sh, s.pad.text, at) }
+    let y = if rows == -1.0 { row.y - 2.0 } else if rows == 1.0 { row.y + row.h + 2.0 } else { row.y + rows * 28.0 }
+    if y < 0.0 { return s.pad.settle(0, true) }
+    if y >= s.page.height { return s.pad.settle(s.pad.text.len(), false) }
+    s.near(sh, s.goal, y, rows > 0.0)
+}
+
+/// Whether a row's line carries on in the next one.
+priv fn State.wraps(s: State, i: u64) -> bool { i + 1 < s.page.rows.len() && s.page.rows[i + 1].line == s.page.rows[i].line && s.page.rows[i].holds_caret() && s.page.rows[i + 1].holds_caret() }
+
+/// The place nearest to a point on the page. Fences pass it on `down` or up.
+priv fn State.near(s: State, sh: ui.Window, x: f32, y: f32, down: bool) -> u64 needs { ui.WindowHost } {
+    let i: u64 = 0
+    while i + 1 < s.page.rows.len() && s.page.rows[i + 1].y <= y { i += 1 }
+    let from = i
+    while !s.page.rows[i].holds_caret() && (if down { i + 1 < s.page.rows.len() } else { i > 0 }) { if down { i += 1 } else { i -= 1 } }
+    // Nothing further that way, so the nearest one the other way.
+    if !s.page.rows[i].holds_caret() { i = from; while !s.page.rows[i].holds_caret() && (if down { i > 0 } else { i + 1 < s.page.rows.len() }) { if down { i -= 1 } else { i += 1 } } }
+    s.pad.settle(s.page.rows[i].at_x(sh, s.pad.text, x, s.wraps(i)), down)
+}
+
+priv fn State.lay(mut s: State, sh: ui.Window) needs { ui.WindowHost } {
+    let room = std.num.max(s.w - 2.0 * PAD_X, 80.0)
+    if s.room == room && s.laid == s.pad.text && s.page.rows.len() > 0 { return }
+    s.page = lay_out(sh, s.pad.text, s.pad.lines, s.pictures, room)
+    for line in s.pad.lines { for source in line.images { if !s.pictures.contains(source) {
+        s.pictures.insert(source.clone(), Picture { id: ui.ImageId.none(), w: 0.0, h: 0.0 })
+        s.asks.push(.Picture(source.clone()))
+    } } }
+    s.laid = s.pad.text.clone()
+    s.room = room
+}
+
+/// Applies the waiting inputs and places the caret. Returns whether to draw again.
+pub fn State.turn(mut s: State, mut sh: ui.Window) -> bool needs { ui.WindowHost, std.sys.Env, std.sys.Fs } {
+    let now = std.perf.now_ns()
+    let ops = std.mem.replace(mut s.ops, [])
+    let lit = !s.is_focused || now - s.blink_from > BLINK_FOR_NS || (now - s.blink_from) / BLINK_NS % 2 == 0
+    if ops.len() == 0 && s.laid == s.pad.text && s.room == std.num.max(s.w - 2.0 * PAD_X, 80.0) && s.page.rows.len() > 0 {
+        let was = s.is_lit
+        s.is_lit = lit
+        return was != lit
+    }
+    let follows = false
+    let before = s.pad.text.clone()
+    for op in ops {
+        s.lay(sh)
+        if !(op is .Wheel(_) | .Release | .Focus(_) | .All | .MenuQuery(_) | .MenuStep(_) | .MenuClose) { follows = true }
+        // Typing looks for files again below. Anything else done to the note ends the list.
+        if s.menu.kind is .Paths { .. } && !(op is .Release | .Focus(_) | .MenuStep(_) | .MenuTake(_)) { s.menu = Menu {} }
+        let keeps_goal = false
+        match op {
+            .Type(t) => { s.mark = ""; s.pad.write(t); s.menu = path_menu(s.pad) },
+            .MenuQuery(t) => if s.menu.kind is .Languages { line } { s.menu = language_menu(line, t) },
+            .MenuStep(down) => s.menu.step(down),
+            .MenuTake(i) => { let at = i ?? s.menu.picked; s.take_row(at) },
+            .MenuClose => { s.menu = Menu {}; s.refocus = true },
+            .Mark(t) => s.mark = t.clone(),
+            .Newline => s.pad.newline(),
+            .Tab => s.pad.write("  "),
+            .Go { step, extend } => {
+                let is_side = step is .Left | .Right
+                let to = if !extend && is_side && s.pad.anchor != s.pad.caret { if step is .Left { s.pad.low() } else { s.pad.high() } } else { s.target(sh, step) }
+                s.pad.go(to, extend)
+                keeps_goal = step is .Up | .Down | .PageUp | .PageDown
+            },
+            .Erase(step) => match step { .Left => { s.pad.backspace(); s.menu = path_menu(s.pad) }, .Right => s.pad.delete(), _ => { let to = s.target(sh, step); s.pad.erase_to(to) } },
+            .All => { s.pad.anchor = s.pad.settle(0, true); s.pad.caret = s.pad.text.len() },
+            .Copy => if s.pad.low() < s.pad.high() { let _ = sh.clipboard_write(s.pad.selected()) },
+            .Cut => if s.pad.low() < s.pad.high() && sh.clipboard_write(s.pad.selected()) { s.pad.erase_to(s.pad.caret) },
+            .Paste => { let t = (sh.clipboard_read() ?? "").replace("\r\n", "\n"); if t.len() > 0 { s.pad.pause(); s.pad.write(t); s.pad.pause() } },
+            .Undo => { let _ = s.pad.step_back() },
+            .Redo => { let _ = s.pad.step_forward() },
+            .Unwrap(line) => s.pad.unwrap(line),
+            .Press { x, y, clicks, extend, follow } => {
+                let (px, py) = (x - PAD_X, y - PAD_Y + s.top)
+                let hit = s.page.rows.clone()
+                let done = false
+                for r in hit {
+                    if py < r.y || py >= r.y + r.h { continue }
+                    if r.box is .Some(b) && px >= b - 4.0 && px < b + 20.0 { s.pad.toggle_task(r.line); done = true }
+                    if r.kind is .Head { lang } {
+                        if px > s.room - 34.0 { s.pad.unwrap(r.line); done = true }
+                        else if px < CODE_PAD + sh.measure_text(head_label(lang), 10.0, SANS_BOLD, "") + 8.0 { s.menu = language_menu(r.line, ""); s.refocus = true; done = true }
+                    }
+                    if follow {
+                        if link_at(s.pad, r, px) is .Some(url) { s.asks.push(.Open(url.clone())); done = true }
+                        if r.kind is .Picture { source, w } && px < w { s.asks.push(.Open(source.clone())); done = true }
+                    }
+                }
+                if done { follows = false; continue }
+                let at = s.near(sh, px, py, true)
+                s.is_pressed = clicks == 1
+                if clicks == 2 { s.pad.anchor = s.pad.word_left(s.pad.word_right(at)); s.pad.caret = s.pad.word_right(at) }
+                else if clicks > 2 { let l = s.pad.lines[s.pad.line_at(at)].at; s.pad.anchor = s.pad.settle(l.from, true); s.pad.caret = l.to }
+                else { s.pad.go(at, extend) }
+            },
+            .Drag { x, y } => if s.is_pressed { let to = s.near(sh, x - PAD_X, y - PAD_Y + s.top, true); s.pad.go(to, true) },
+            .Release => s.is_pressed = false,
+            .Wheel(dy) => s.top += dy,
+            .Focus(on) => { s.is_focused = on; s.is_pressed = false; if !on { s.mark = "" } },
+        }
+        if !keeps_goal { s.goal = -1.0 }
+    }
+    if s.pad.text != before { s.changed_at = now }
+    s.lay(sh)
+    s.place(sh, follows)
+    s.blink_from = now
+    s.is_lit = true
+    true
+}
+
+priv fn link_at(p: nanotes.core.Pad, r: Row, x: f32) -> Option<str> {
+    for piece in r.pieces {
+        if !piece.is_link || x < piece.x || x >= piece.x + piece.w { continue }
+        let nth: u64 = 0
+        for s in p.lines[r.line].styled { if s.look is .Link { if piece.at.from >= s.at.from && piece.at.from < s.at.to { return .Some(p.lines[r.line].links[nth].clone()) }; nth += 1 } }
+    }
+    .None
+}
+
+/// Someone else in the note: their caret, and what they have selected.
+pub struct Other { pub name: str, pub w: f32, pub rgb: u32, pub caret: ui.Rect, pub chosen: Vec<ui.Rect> = [] }
+
+priv fn State.stretch(s: State, sh: ui.Window, from: u64, to: u64) -> Vec<ui.Rect> needs { ui.WindowHost } {
+    let out: Vec<ui.Rect> = []
+    if from == to { return out }
+    for r in s.page.rows {
+        if !r.holds_caret() || r.at.to < from || r.at.from >= to { continue }
+        let left = if from <= r.at.from { r.left } else { r.x_of(sh, s.pad.text, from) }
+        let right = r.x_of(sh, s.pad.text, std.num.min(to, r.at.to)) + if to > r.at.to { 5.0 } else { 0.0 }
+        if right > left { out.push(ui.Rect.new(left, r.y, right - left, std.num.min(r.h, 30.0))) }
+    }
+    out
+}
+
+priv fn State.caret_at(s: State, sh: ui.Window, at: u64) -> ui.Rect needs { ui.WindowHost } {
+    let row = s.page.rows[s.page.row_of(at)].clone()
+    let tall = std.num.min(row.h, 30.0) * 0.72
+    ui.Rect.new(row.x_of(sh, s.pad.text, at), row.y + (std.num.min(row.h, 33.0) - tall) / 2.0, 2.0, tall)
+}
+
+/// Places everyone else's caret and selection.
+pub fn State.place_marks(mut s: State, sh: ui.Window) needs { ui.WindowHost } {
+    s.others = []
+    if s.page.rows.len() == 0 || s.laid != s.pad.text { return }
+    for m in s.sync.marks {
+        let (a, c) = (s.pad.settle(std.num.min(m.anchor, s.pad.text.len()), false), s.pad.settle(std.num.min(m.caret, s.pad.text.len()), false))
+        s.others.push(Other { name: m.name.clone(), w: sh.measure_text(m.name, 10.0, SANS_BOLD, "") + 10.0, rgb: m.rgb, caret: s.caret_at(sh, c), chosen: s.stretch(sh, std.num.min(a, c), std.num.max(a, c)) })
+    }
+}
+
+/// Works out the caret, the selection and how far the page is scrolled.
+priv fn State.place(mut s: State, sh: ui.Window, follows: bool) needs { ui.WindowHost } {
+    let row = s.page.rows[s.page.row_of(s.pad.caret)].clone()
+    s.caret = s.caret_at(sh, s.pad.caret)
+    let view = s.view_h()
+    if follows {
+        if row.y < s.top { s.top = row.y }
+        if row.y + row.h > s.top + view - 2.0 * PAD_Y { s.top = row.y + row.h - view + 2.0 * PAD_Y }
+    }
+    s.top = std.num.clamp(s.top, 0.0, std.num.max(s.page.height + 2.0 * PAD_Y - view, 0.0))
+    s.chosen = s.stretch(sh, s.pad.low(), s.pad.high())
+    s.place_marks(sh)
+}
+
+pub fn head_label(lang: str) -> str { "${nanotes.core.language_name(lang).upper()} ▾" }
+
+/// Shows a picture that has been read, once the window has it.
+pub fn State.take_picture(mut s: State, mut sh: ui.Window, p: Loaded) needs { ui.WindowHost } {
+    let .Some(a) = p.art else { return }
+    let .Some(was) = s.pictures.lookup(p.source) else { return }
+    if !was.id.is_none() { return }
+    s.pictures.insert(p.source.clone(), Picture { id: sh.upload_image(a.pixels, a.w.to_u64(), a.h.to_u64()), w: p.w.to_f32(), h: p.h.to_f32() })
+    s.room = 0.0
+}
+
+/// Lets go of pictures the note no longer has. The window holds only so many.
+pub fn State.drop_pictures(mut s: State, mut sh: ui.Window) needs { ui.WindowHost } {
+    let used: Set<str> = Set.new()
+    for line in s.pad.lines { for source in line.images { let _ = used.insert(source.clone()) } }
+    for source in s.pictures.keys_view().to_vec() {
+        if used.contains(source) { continue }
+        if s.pictures.remove(source) is .Some(p) && !p.id.is_none() { sh.release_image(p.id) }
+    }
+}

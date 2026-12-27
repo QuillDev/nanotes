@@ -1,0 +1,219 @@
+/// One note shared live with others: its text, who else is in it, and the messages that pass both ways.
+namespace nanotes.core
+
+pub struct Peer { pub name: str, pub rgb: u32, pub anchor: Option<Spot> = .None, pub head: Option<Spot> = .None, priv clock: u64, priv seen: u64, priv is_here: bool = true }
+
+pub struct Live {
+    pub note: str
+    /// Has text the server agreed to at some time, so typing goes into it.
+    pub is_ready: bool = false
+    /// Joined, so changes are sent as they are made.
+    pub is_joined: bool = false
+    pub rev: Option<u64> = .None
+    pub peers: Map<u64, Peer> = Map.new()
+    /// Changed since it was last saved.
+    pub is_dirty: bool = false
+    priv doc: Doc
+    priv name: str
+    priv clock: u64 = 0
+    priv told: u64 = 0
+    priv cursor: str = "null"
+}
+
+priv const COLORS: [(str, str); 5] = [("#f65c8e", "rgba(246, 92, 142, 0.24)"), ("#38bdf8", "rgba(56, 189, 248, 0.22)"), ("#a78bfa", "rgba(167, 139, 250, 0.24)"), ("#34d399", "rgba(52, 211, 153, 0.22)"), ("#fbbf24", "rgba(251, 191, 36, 0.22)")]
+priv const RENEW_NS: u64 = 15_000_000_000
+priv const GONE_NS: u64 = 30_000_000_000
+
+/// `saved` is the shared text from last time and `text` the note now. Without it the server's copy comes first.
+pub fn Live.new(note: str, client: u64, name: str, saved: Option<Vec<u8>>, text: str) -> Live {
+    let l = Live { note: note.clone(), doc: Doc.new(client), name: name.clone() }
+    if saved is .Some(bytes) && (try l.doc.apply(bytes)).is_ok() && !l.doc.is_behind() {
+        let _ = l.doc.set_text(text)
+        l.is_ready = true
+    } else { l.doc = Doc.new(client) }
+    l
+}
+
+pub fn Live.text(l: Live) -> str { l.doc.text() }
+pub fn Live.save(l: Live) -> Vec<u8> { l.doc.save() }
+
+priv fn wire(bytes: Vec<u8>) -> str { std.enc.base64_str(bytes, .Standard) }
+priv fn unwire(text: str) -> Option<Vec<u8>> { (try std.enc.base64_decode_vec(std.bytes.of_str(text), .Standard)).ok() }
+
+pub fn Live.join(l: Live) -> str {
+    let known = if l.is_ready { ",\"stateVector\":\"${wire(l.doc.encode_vector())}\"" } else { "" }
+    "{\"type\":\"join\",\"noteId\":${std.json.encode(l.note)}$known}"
+}
+
+/// Asks for the server's whole copy, to see which words it really has.
+pub fn Live.ask(l: Live) -> str { "{\"type\":\"join\",\"noteId\":${std.json.encode(l.note)}}" }
+
+/// The text in a whole copy from the server, as it answers `ask`.
+pub fn whole_text(update: str) -> Option<str> {
+    let d = Doc.new(1)
+    if (try d.apply(unwire(update)?)).is_err() || d.is_behind() { return .None }
+    .Some(d.text())
+}
+
+pub fn Live.leave(l: Live) -> str { "{\"type\":\"leave\",\"noteId\":${std.json.encode(l.note)}}" }
+
+priv fn Live.say(l: Live, kind: str, bytes: Vec<u8>) -> str { "{\"type\":\"$kind\",\"noteId\":${std.json.encode(l.note)},\"update\":\"${wire(bytes)}\"}" }
+
+/// Takes what was typed here. Returns the message that tells the others.
+pub fn Live.typed(mut l: Live, text: str) -> Option<str> {
+    if !l.is_ready { return .None }
+    let update = l.doc.set_text(text)?
+    l.is_dirty = true
+    if l.is_joined { .Some(l.say("yjs-update", update)) } else { .None }
+}
+
+/// The server's copy, as it answers a join. False when it can't be read.
+pub fn Live.joined(mut l: Live, update: str, rev: u64) -> bool {
+    let bytes = unwire(update) ?? return false
+    if (try l.doc.apply(bytes)).is_err() { return false }
+    l.is_ready = true
+    l.is_joined = true
+    l.is_dirty = true
+    l.rev = .Some(rev)
+    true
+}
+
+/// What the server is missing, once this side has added its own.
+pub fn Live.missing(l: Live, vector: str) -> Option<str> {
+    let known = (try decode_vector(unwire(vector)?)).ok()?
+    let update = l.doc.update_since(known)
+    if update.len() > 2 { .Some(l.say("yjs-update", update)) } else { .None }
+}
+
+pub fn Live.changed(mut l: Live, update: str) -> bool {
+    let bytes = unwire(update) ?? return false
+    if (try l.doc.apply(bytes)).is_err() { return false }
+    l.is_dirty = true
+    true
+}
+
+pub fn Live.parted(mut l: Live) { l.is_joined = false; l.peers = Map.new() }
+
+// ---- who is where ----
+
+priv fn spot_json(s: Spot) -> str {
+    let item = if s.at is .Some(id) { "{\"client\":${id.client},\"clock\":${id.clock}}" } else { "null" }
+    "{\"type\":null,\"tname\":\"content\",\"item\":$item,\"assoc\":0}"
+}
+
+/// Moves this side's cursor. `now` is nanoseconds.
+pub fn Live.stand(mut l: Live, anchor: u64, caret: u64) {
+    if l.is_ready { l.cursor = "{\"anchor\":${spot_json(l.doc.spot(anchor))},\"head\":${spot_json(l.doc.spot(caret))}}" }
+}
+
+pub fn Live.rename(mut l: Live, name: str) { if name != l.name { l.name = name.clone(); l.told = 0 } }
+
+/// Forgets what was last told, so the next `presence` speaks.
+pub fn Live.renew(mut l: Live) { l.told = 0 }
+
+/// This side's name and cursor, when they changed or are due again. `was` is the cursor before.
+pub fn Live.presence(mut l: Live, moved: bool, now: u64) -> Option<str> {
+    if !l.is_joined || (!moved && l.told != 0 && now - l.told < RENEW_NS) { return .None }
+    l.told = std.num.max(now, 1)
+    l.clock += 1
+    let (color, light) = COLORS[l.doc.client % 5]
+    let state = "{\"user\":{\"name\":${std.json.encode(l.name)},\"color\":\"$color\",\"colorLight\":\"$light\"},\"cursor\":${l.cursor}}"
+    let out: Vec<u8> = []
+    put_uint(mut out, 1)
+    put_uint(mut out, l.doc.client)
+    put_uint(mut out, l.clock)
+    put_text(mut out, state)
+    .Some(l.say("awareness", out))
+}
+
+pub fn Live.cursor_text(l: Live) -> str { l.cursor.clone() }
+
+priv fn read_spot(c: std.json.Cursor, key: str) -> Option<Spot> {
+    let s = ((try c.opt_field(key)).ok() ?? .None)?
+    if ((try s.opt_field("item")).ok() ?? .None) is .Some(item) {
+        if ((try item.opt_u64("client")).ok() ?? .None) is .Some(client) { return .Some(Spot { at: .Some(Id { client, clock: count_in(item, "clock") }) }) }
+    }
+    .Some(Spot {})
+}
+
+priv fn read_color(text: str) -> u32 {
+    if !is_color(text) { return 0x30bced }
+    let out: u32 = 0
+    for i in 1..7 { out = out * 16 + (std.enc.hex_nibble(text.byte(i)) ?? 0).to_u32() }
+    out
+}
+
+/// Takes the others' names and cursors. Older news about someone changes nothing.
+pub fn Live.heard(mut l: Live, update: str, now: u64) {
+    let r = Reader { bytes: unwire(update) ?? return }
+    let n = (try r.uint()).ok() ?? return
+    for _ in 0..n {
+        let client = (try r.uint()).ok() ?? return
+        let clock = (try r.uint()).ok() ?? return
+        let json = (try r.text()).ok() ?? return
+        let is_gone = json.trim() == "null"
+        if client == l.doc.client {
+            // Someone else dropped this side, so it says it is still here.
+            if clock >= l.clock && is_gone { l.clock = clock; l.told = 0 }
+            continue
+        }
+        if l.peers.get_view(client) is .Some(p) { if clock < p.clock || (clock == p.clock && !(is_gone && p.is_here)) { continue } }
+        if is_gone { l.peers.insert(client, Peer { name: "", rgb: 0, clock, seen: now, is_here: false }); continue }
+        let c = std.json.Cursor.new(json)
+        let p = Peer { name: "Anonymous", rgb: 0x30bced, clock, seen: now }
+        if ((try c.opt_field("user")).ok() ?? .None) is .Some(user) {
+            let name = text_in(user, "name")
+            if name.len() > 0 { p.name = name }
+            p.rgb = read_color(text_in(user, "color"))
+        }
+        if ((try c.opt_field("cursor")).ok() ?? .None) is .Some(cursor) { p.anchor = read_spot(cursor, "anchor"); p.head = read_spot(cursor, "head") }
+        l.peers.insert(client, p)
+    }
+}
+
+/// Someone else's selection, in bytes.
+pub struct Mark { pub name: str, pub rgb: u32, pub anchor: u64, pub caret: u64 }
+
+pub fn Live.marks(l: Live, now: u64) -> Vec<Mark> {
+    let out: Vec<Mark> = []
+    for client in l.peers.keys_view() {
+        let .Some(p) = l.peers.get_view(client) else { continue }
+        if !p.is_here || now - std.num.min(p.seen, now) > GONE_NS { continue }
+        let .Some(a) = p.anchor else { continue }
+        let .Some(h) = p.head else { continue }
+        let anchor = l.doc.byte_of(a) ?? continue
+        let caret = l.doc.byte_of(h) ?? continue
+        out.push(Mark { name: p.name.clone(), rgb: p.rgb, anchor, caret })
+    }
+    out
+}
+
+/// What the server says on the live connection.
+pub enum Word {
+    Welcome { name: str }, Renamed { name: str }
+    State { note: str, update: str, vector: str, rev: u64 }
+    Change { note: str, update: str, rev: Option<u64> }
+    Presence { note: str, update: str }
+    Note { id: str, path: str, rev: u64, pinned: bool, deleted: bool }
+    Trouble { why: str, note: str }
+    Other
+}
+
+pub fn read_word(json: str) -> Word {
+    let c = std.json.Cursor.new(json)
+    let note = text_in(c, "noteId")
+    match text_in(c, "type") {
+        "authed" => .Welcome { name: text_in(c, "deviceName") },
+        "device-renamed" => .Renamed { name: text_in(c, "deviceName") },
+        "sync-state" => .State { note, update: text_in(c, "update"), vector: text_in(c, "stateVector"), rev: count_in(c, "rev") },
+        "yjs-update" => .Change { note, update: text_in(c, "update"), rev: (try c.opt_u64("rev")).ok() ?? .None },
+        "awareness" => .Presence { note, update: text_in(c, "update") },
+        "note-changed" => {
+            let .Some(n) = (try c.opt_field("note")).ok() ?? .None else { return .Other }
+            let r = read_remote(n)
+            .Note { id: r.id.clone(), path: r.path.clone(), rev: r.rev, pinned: r.pinned, deleted: r.deleted }
+        },
+        "error" => .Trouble { why: text_in(c, "message"), note },
+        _ => .Other,
+    }
+}

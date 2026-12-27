@@ -1,0 +1,511 @@
+/// One shared text, compatible with a Yjs document's `getText("content")` in update format 1.
+/// Clocks and lengths count UTF-16 units, as Yjs does. Offsets the app passes in are UTF-8 bytes.
+namespace nanotes.core
+
+@derive(Copy, Eq)
+pub struct Id { pub client: u64, pub clock: u64 }
+
+@derive(Copy, Eq)
+priv enum Kind { Text, Deleted, Gc }
+
+priv const NONE: u64 = 0xFFFFFFFF
+
+/// A run of units one client typed. `left` and `right` are places in `Doc.items`.
+priv struct Item { id: Id, len: u64, kind: Kind, text: str = "", origin: Option<Id> = .None, right_origin: Option<Id> = .None, left: u64 = NONE, right: u64 = NONE }
+
+/// A stretch of one client's clock.
+@derive(Copy, Eq)
+priv struct Gone { client: u64, clock: u64, len: u64 }
+
+pub struct Doc {
+    pub client: u64
+    priv items: Vec<Item> = []
+    priv start: u64 = NONE
+    /// Each client's items in clock order.
+    priv by: Map<u64, Vec<u64>> = Map.new()
+    /// What arrived before something it builds on.
+    priv waiting: Vec<Item> = []
+    priv waiting_gone: Vec<Gone> = []
+}
+
+pub struct BadUpdate { why: str }
+
+pub fn Doc.new(client: u64) -> Doc { Doc { client } }
+
+// ---- UTF-16 ----
+
+priv fn units_of(c: u32) -> u64 { if c >= 0x10000 { 2 } else { 1 } }
+
+pub fn units(text: str) -> u64 {
+    let n: u64 = 0
+    for c in text.chars() { n += units_of(c) }
+    n
+}
+
+/// Cuts before unit `at`. A character cut in half becomes a replacement mark on both sides, as in Yjs.
+priv fn cut_units(text: str, at: u64) -> (str, str) {
+    let n: u64 = 0
+    let byte: u64 = 0
+    while byte < text.len() && n < at {
+        let d = std.text.decode_char(text, byte)
+        let wide = units_of(d.c)
+        if n + wide > at { return ("${text[0..byte]}\u{fffd}", "\u{fffd}${text[byte + d.len..]}") }
+        n += wide
+        byte += d.len
+    }
+    (text[0..byte].clone(), text[byte..].clone())
+}
+
+// ---- finding and splitting ----
+
+priv fn Doc.state(d: Doc, client: u64) -> u64 {
+    let .Some(list) = d.by.get_view(client) else { return 0 }
+    if list.len() == 0 { return 0 }
+    let last = list[list.len() - 1]
+    d.items[last].id.clock + d.items[last].len
+}
+
+/// The place in the client's list of the item holding `id`.
+priv fn Doc.slot(d: Doc, id: Id) -> Option<u64> {
+    let list = d.by.get_view(id.client)?
+    let lo: u64 = 0
+    let hi = list.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let it = list[mid]
+        if id.clock < d.items[it].id.clock { hi = mid } else if id.clock >= d.items[it].id.clock + d.items[it].len { lo = mid + 1 } else { return .Some(mid) }
+    }
+    .None
+}
+
+priv fn Doc.item_at(d: Doc, id: Id) -> Option<u64> {
+    let slot = d.slot(id)?
+    let list = d.by.get_view(id.client)?
+    .Some(list[slot])
+}
+
+/// Splits item `at` so its first `keep` units stay in place. Returns the new item after them.
+priv fn Doc.split(mut d: Doc, at: u64, keep: u64) -> u64 {
+    let id = d.items[at].id
+    let right = d.items[at].right
+    let fresh = d.items.len()
+    let next = Item { id: Id { client: id.client, clock: id.clock + keep }, len: d.items[at].len - keep, kind: d.items[at].kind,
+        origin: .Some(Id { client: id.client, clock: id.clock + keep - 1 }), right_origin: d.items[at].right_origin, left: at, right }
+    if d.items[at].kind is .Text {
+        let (a, b) = cut_units(d.items[at].text, keep)
+        d.items[at].text = a.clone()
+        next.text = b.clone()
+    }
+    let is_gc = d.items[at].kind is .Gc
+    if is_gc { next.left = NONE; next.right = NONE; next.origin = .None }
+    d.items[at].len = keep
+    d.items.push(move next)
+    if !is_gc {
+        d.items[at].right = fresh
+        if right != NONE { d.items[right].left = fresh }
+    }
+    let slot = d.slot(id) ?? 0
+    let list = d.by.remove(id.client) ?? []
+    let _ = (try list.insert(slot + 1, fresh)).ok()
+    d.by.insert(id.client, move list)
+    fresh
+}
+
+/// The item that starts exactly at `id`, splitting one if needed.
+priv fn Doc.clean_start(mut d: Doc, id: Id) -> Option<u64> {
+    let at = d.item_at(id)?
+    let off = id.clock - d.items[at].id.clock
+    .Some(if off == 0 { at } else { d.split(at, off) })
+}
+
+/// The item that ends exactly with `id`.
+priv fn Doc.clean_end(mut d: Doc, id: Id) -> Option<u64> {
+    let at = d.item_at(id)?
+    let keep = id.clock - d.items[at].id.clock + 1
+    if keep < d.items[at].len { let _ = d.split(at, keep) }
+    .Some(at)
+}
+
+// ---- putting items in ----
+
+priv fn Doc.has(d: Doc, id: Option<Id>) -> bool { if id is .Some(i) { i.clock < d.state(i.client) } else { true } }
+
+priv fn Doc.ready(d: Doc, it: Item) -> bool { it.id.clock <= d.state(it.id.client) && d.has(it.origin) && d.has(it.right_origin) }
+
+priv fn Doc.append(mut d: Doc, move it: Item) -> u64 {
+    let at = d.items.len()
+    let client = it.id.client
+    d.items.push(move it)
+    let list = d.by.remove(client) ?? []
+    list.push(at)
+    d.by.insert(client, move list)
+    at
+}
+
+/// Puts a ready item in its place, as Yjs's `Item.integrate` does.
+priv fn Doc.integrate(mut d: Doc, move it: Item) {
+    let known = d.state(it.id.client)
+    if it.id.clock + it.len <= known { return }
+    if it.id.clock < known {
+        let off = known - it.id.clock
+        if it.kind is .Text { let (_, rest) = cut_units(it.text, off); it.text = rest.clone() }
+        it.id = Id { client: it.id.client, clock: known }
+        it.len -= off
+        if !(it.kind is .Gc) { it.origin = .Some(Id { client: it.id.client, clock: known - 1 }) }
+    }
+    if it.kind is .Gc { let _ = d.append(move it); return }
+    let left = if it.origin is .Some(o) { d.clean_end(o) ?? NONE } else { NONE }
+    let right = if it.right_origin is .Some(o) { d.clean_start(o) ?? NONE } else { NONE }
+    // Text next to a collected item has lost its place, so it is collected too.
+    if (left != NONE && d.items[left].kind is .Gc) || (right != NONE && d.items[right].kind is .Gc) {
+        let _ = d.append(Item { id: it.id, len: it.len, kind: .Gc })
+        return
+    }
+    let o = if left != NONE { d.items[left].right } else { d.start }
+    if o != right {
+        let clash: Set<u64> = Set.new()
+        let before: Set<u64> = Set.new()
+        while o != NONE && o != right {
+            let _ = before.insert(o)
+            let _ = clash.insert(o)
+            if d.items[o].origin == it.origin {
+                if d.items[o].id.client < it.id.client {
+                    left = o
+                    clash = Set.new()
+                } else if d.items[o].right_origin == it.right_origin { break }
+            } else {
+                let .Some(from) = d.items[o].origin else { break }
+                let base = d.item_at(from) ?? NONE
+                if !before.contains(base) { break }
+                if !clash.contains(base) { left = o; clash = Set.new() }
+            }
+            o = d.items[o].right
+        }
+    }
+    let after = if left != NONE { d.items[left].right } else { d.start }
+    it.left = left
+    it.right = after
+    let at = d.append(move it)
+    if left != NONE { d.items[left].right = at } else { d.start = at }
+    if after != NONE { d.items[after].left = at }
+}
+
+priv fn Doc.settle(mut d: Doc) {
+    loop {
+        let some = false
+        let left: Vec<Item> = []
+        for it in std.mem.replace(mut d.waiting, []) {
+            if d.ready(it) { d.integrate(it.clone()); some = true } else { left.push(it.clone()) }
+        }
+        d.waiting = move left
+        if !some { break }
+    }
+    let later: Vec<Gone> = []
+    for g in std.mem.replace(mut d.waiting_gone, []) {
+        let known = d.state(g.client)
+        let end = g.clock + g.len
+        if end > known { let from = std.num.max(g.clock, known); later.push(Gone { client: g.client, clock: from, len: end - from }) }
+        d.erase(g.client, g.clock, std.num.min(end, known))
+    }
+    d.waiting_gone = move later
+}
+
+priv fn Doc.erase(mut d: Doc, client: u64, from: u64, to: u64) {
+    let clock = from
+    while clock < to {
+        let at = d.clean_start(Id { client, clock }) ?? return
+        if d.items[at].id.clock + d.items[at].len > to { let _ = d.split(at, to - d.items[at].id.clock) }
+        if d.items[at].kind is .Text { d.items[at].kind = .Deleted; d.items[at].text = "" }
+        clock = d.items[at].id.clock + d.items[at].len
+    }
+}
+
+// ---- the text ----
+
+pub fn Doc.text(d: Doc) -> str {
+    let out: str = ""
+    let at = d.start
+    while at != NONE {
+        if d.items[at].kind is .Text { out.push(d.items[at].text) }
+        at = d.items[at].right
+    }
+    out
+}
+
+/// The items before and after a byte offset, splitting the one it falls in.
+priv fn Doc.gap(mut d: Doc, byte: u64) -> (u64, u64) {
+    let left = NONE
+    let at = d.start
+    let left_over = byte
+    while at != NONE && left_over > 0 {
+        if d.items[at].kind is .Text {
+            let n = d.items[at].text.len()
+            if left_over < n { let _ = d.split(at, units(d.items[at].text[0..left_over])); left_over = 0 } else { left_over -= n }
+        }
+        left = at
+        at = d.items[at].right
+    }
+    (left, at)
+}
+
+priv fn last_id(it: Item) -> Id { Id { client: it.id.client, clock: it.id.clock + it.len - 1 } }
+
+/// Replaces the bytes from `from` to `to`. Returns the update to send, or nothing when nothing changed.
+pub fn Doc.replace(mut d: Doc, from: u64, to: u64, text: str) -> Option<Vec<u8>> {
+    if from == to && text.len() == 0 { return .None }
+    let before = d.vector()
+    let gone: Vec<Gone> = []
+    let (_, first) = d.gap(from)
+    if to > from {
+        let (_, end) = d.gap(to)
+        let (_, begin) = d.gap(from)
+        let at = begin
+        while at != NONE && at != end {
+            if d.items[at].kind is .Text {
+                gone.push(Gone { client: d.items[at].id.client, clock: d.items[at].id.clock, len: d.items[at].len })
+                d.items[at].kind = .Deleted
+                d.items[at].text = ""
+            }
+            at = d.items[at].right
+        }
+        first = begin
+    }
+    if text.len() > 0 {
+        let left = if first != NONE { d.items[first].left } else { d.gap(from).0 }
+        let origin: Option<Id> = if left != NONE { .Some(last_id(d.items[left])) } else { .None }
+        let right_origin: Option<Id> = if first != NONE { .Some(d.items[first].id) } else { .None }
+        let clock = d.state(d.client)
+        d.integrate(Item { id: Id { client: d.client, clock }, len: units(text), kind: .Text, text: text.clone(), origin, right_origin })
+    }
+    .Some(d.encode(before, gone))
+}
+
+/// Changes only the span that differs, so edits made elsewhere survive.
+pub fn Doc.set_text(mut d: Doc, next: str) -> Option<Vec<u8>> {
+    let was = d.text()
+    let (from, to, end) = changed_span(was, next)
+    d.replace(from, to, next[from..end])
+}
+
+/// Where two texts differ: from, the end in `was` and the end in `next`.
+pub fn changed_span(was: str, next: str) -> (u64, u64, u64) {
+    let most = std.num.min(was.len(), next.len())
+    let from: u64 = 0
+    while from < most && was.byte(from) == next.byte(from) { from += 1 }
+    while from > 0 && !(was.is_char_boundary(from) && next.is_char_boundary(from)) { from -= 1 }
+    let same: u64 = 0
+    while same < most - from && was.byte(was.len() - 1 - same) == next.byte(next.len() - 1 - same) { same += 1 }
+    while same > 0 && !(was.is_char_boundary(was.len() - same) && next.is_char_boundary(next.len() - same)) { same -= 1 }
+    (from, was.len() - same, next.len() - same)
+}
+
+// ---- places ----
+
+/// A place in the text that holds while others type. Nothing means the end.
+pub struct Spot { pub at: Option<Id> = .None }
+
+/// The unit at a byte offset, or nothing at the end.
+pub fn Doc.spot(d: Doc, byte: u64) -> Spot {
+    let left = byte
+    let at = d.start
+    while at != NONE {
+        if d.items[at].kind is .Text {
+            let n = d.items[at].text.len()
+            if left < n { return Spot { at: .Some(Id { client: d.items[at].id.client, clock: d.items[at].id.clock + units(d.items[at].text[0..left]) }) } }
+            left -= n
+        }
+        at = d.items[at].right
+    }
+    Spot {}
+}
+
+/// The byte offset of a spot, or nothing when what it is in hasn't arrived.
+pub fn Doc.byte_of(d: Doc, spot: Spot) -> Option<u64> {
+    let .Some(id) = spot.at else { return .Some(d.text().len()) }
+    let found = d.item_at(id)?
+    if d.items[found].kind is .Gc { return .None }
+    let out: u64 = if d.items[found].kind is .Text { cut_units(d.items[found].text, id.clock - d.items[found].id.clock).0.len() } else { 0 }
+    let at = d.items[found].left
+    while at != NONE { if d.items[at].kind is .Text { out += d.items[at].text.len() }; at = d.items[at].left }
+    .Some(out)
+}
+
+// ---- update format 1 ----
+
+pub fn put_uint(mut out: Vec<u8>, value: u64) {
+    let v = value
+    while v > 127 { out.push((v & 127).to_u8() | 128); v = v >> 7 }
+    out.push(v.to_u8())
+}
+
+pub fn put_text(mut out: Vec<u8>, text: str) {
+    put_uint(mut out, text.len())
+    for i in 0..text.len() { out.push(text.byte(i)) }
+}
+
+priv fn put_id(mut out: Vec<u8>, id: Id) { put_uint(mut out, id.client); put_uint(mut out, id.clock) }
+
+pub struct Reader { pub bytes: Vec<u8>, pub at: u64 = 0 }
+
+pub fn Reader.byte(mut r: Reader) -> u8 fails { BadUpdate } {
+    if r.at >= r.bytes.len() { fail BadUpdate { why: "cut short" } }
+    r.at += 1
+    r.bytes[r.at - 1]
+}
+
+pub fn Reader.uint(mut r: Reader) -> u64 fails { BadUpdate } {
+    let out: u64 = 0
+    let shift: u64 = 0
+    loop {
+        let b = r.byte()?
+        if shift > 49 { fail BadUpdate { why: "number too big" } }
+        out = out | ((b & 127).to_u64() << shift)
+        if b < 128 { return out }
+        shift += 7
+    }
+}
+
+pub fn Reader.text(mut r: Reader) -> str fails { BadUpdate } {
+    let n = r.uint()?
+    if n > r.bytes.len() - r.at { fail BadUpdate { why: "cut short" } }
+    let out = std.text.from_utf8_lossy(r.bytes.view_of()[r.at..r.at + n])
+    r.at += n
+    out
+}
+
+priv fn Reader.id(mut r: Reader) -> Id fails { BadUpdate } { let client = r.uint()?; Id { client, clock: r.uint()? } }
+
+pub fn Doc.vector(d: Doc) -> Map<u64, u64> {
+    let out: Map<u64, u64> = Map.new()
+    for client in d.by.keys_view() { out.insert(client, d.state(client)) }
+    out
+}
+
+pub fn Doc.encode_vector(d: Doc) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let clients = d.clients()
+    put_uint(mut out, clients.len())
+    for c in clients { put_uint(mut out, c); put_uint(mut out, d.state(c)) }
+    out
+}
+
+pub fn decode_vector(bytes: Vec<u8>) -> Map<u64, u64> fails { BadUpdate } {
+    let r = Reader { bytes: bytes.clone() }
+    let out: Map<u64, u64> = Map.new()
+    let n = r.uint()?
+    for _ in 0..n { let client = r.uint()?; out.insert(client, r.uint()?) }
+    out
+}
+
+/// Highest first, the order Yjs writes them in.
+priv fn Doc.clients(d: Doc) -> Vec<u64> {
+    let out = d.by.keys_view().to_vec()
+    out.sort_by { a, b => b.cmp(a) }
+    out
+}
+
+priv fn put_item(mut out: Vec<u8>, it: Item, skip: u64) {
+    if it.kind is .Gc { out.push(0); put_uint(mut out, it.len - skip); return }
+    let origin: Option<Id> = if skip > 0 { .Some(Id { client: it.id.client, clock: it.id.clock + skip - 1 }) } else { it.origin }
+    let info: u8 = if it.kind is .Text { 4 } else { 1 }
+    if origin is .Some(_) { info = info | 128 }
+    if it.right_origin is .Some(_) { info = info | 64 }
+    out.push(info)
+    if origin is .Some(o) { put_id(mut out, o) }
+    if it.right_origin is .Some(o) { put_id(mut out, o) }
+    if origin is .None && it.right_origin is .None { put_uint(mut out, 1); put_text(mut out, "content") }
+    if it.kind is .Text { let (_, rest) = cut_units(it.text, skip); put_text(mut out, rest) } else { put_uint(mut out, it.len - skip) }
+}
+
+priv fn Doc.encode(d: Doc, known: Map<u64, u64>, gone: Vec<Gone>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let news = [c for c in d.clients() if d.state(c) > (known.lookup(c) ?? 0)]
+    put_uint(mut out, news.len())
+    for c in news {
+        let from = known.lookup(c) ?? 0
+        let list = d.by.lookup(c) ?? []
+        let first = d.slot(Id { client: c, clock: from }) ?? 0
+        put_uint(mut out, list.len() - first)
+        put_uint(mut out, c)
+        put_uint(mut out, from)
+        for i in first..list.len() { put_item(mut out, d.items[list[i]], if i == first { from - d.items[list[i]].id.clock } else { 0 }) }
+    }
+    let of: Vec<u64> = []
+    for g in gone { if !of.contains(g.client) { of.push(g.client) } }
+    of.sort_by { a, b => b.cmp(a) }
+    put_uint(mut out, of.len())
+    for c in of {
+        let own = [g for g in gone if g.client == c]
+        own.sort_by { a, b => a.clock.cmp(b.clock) }
+        put_uint(mut out, c)
+        put_uint(mut out, own.len())
+        for g in own { put_uint(mut out, g.clock); put_uint(mut out, g.len) }
+    }
+    out
+}
+
+/// Everything someone who has `known` is missing. Deletions are always all sent.
+pub fn Doc.update_since(d: Doc, known: Map<u64, u64>) -> Vec<u8> {
+    let gone: Vec<Gone> = []
+    for c in d.clients() {
+        let run: Option<Gone> = .None
+        for at in d.by.lookup(c) ?? [] {
+            if d.items[at].kind is .Text { if run is .Some(g) { gone.push(g) }; run = .None; continue }
+            run = if run is .Some(g) { .Some(Gone { len: g.len + d.items[at].len, ..g }) } else { .Some(Gone { client: c, clock: d.items[at].id.clock, len: d.items[at].len }) }
+        }
+        if run is .Some(g) { gone.push(g) }
+    }
+    d.encode(known, gone)
+}
+
+pub fn Doc.save(d: Doc) -> Vec<u8> { d.update_since(Map.new()) }
+
+/// Merges an update. A bad one changes nothing.
+pub fn Doc.apply(mut d: Doc, bytes: Vec<u8>) fails { BadUpdate } {
+    let r = Reader { bytes: bytes.clone() }
+    let items: Vec<Item> = []
+    let clients = r.uint()?
+    for _ in 0..clients {
+        let n = r.uint()?
+        let client = r.uint()?
+        let clock = r.uint()?
+        for _ in 0..n {
+            let info = r.byte()?
+            let what = info & 31
+            if what == 0 || what == 10 {
+                let len = r.uint()?
+                if what == 0 { items.push(Item { id: Id { client, clock }, len, kind: .Gc }) }
+                clock += len
+                continue
+            }
+            let it = Item { id: Id { client, clock }, len: 0, kind: .Text }
+            if info & 128 != 0 { it.origin = .Some(r.id()?) }
+            if info & 64 != 0 { it.right_origin = .Some(r.id()?) }
+            if info & 192 == 0 {
+                if r.uint()? != 1 { fail BadUpdate { why: "nested content" } }
+                if r.text()? != "content" { fail BadUpdate { why: "another text" } }
+                if info & 32 != 0 { fail BadUpdate { why: "keyed content" } }
+            }
+            match what {
+                1 => { it.kind = .Deleted; it.len = r.uint()? },
+                4 => { it.text = r.text()?; it.len = units(it.text) },
+                _ => fail BadUpdate { why: "not plain text" },
+            }
+            clock += it.len
+            if it.len > 0 { items.push(move it) }
+        }
+    }
+    let gone: Vec<Gone> = []
+    let of = r.uint()?
+    for _ in 0..of {
+        let client = r.uint()?
+        let n = r.uint()?
+        for _ in 0..n { let clock = r.uint()?; gone.push(Gone { client, clock, len: r.uint()? }) }
+    }
+    d.waiting.append_move(move items)
+    d.waiting_gone.append_move(move gone)
+    d.settle()
+}
+
+/// Whether something that arrived still waits for an earlier change.
+pub fn Doc.is_behind(d: Doc) -> bool { d.waiting.len() > 0 || d.waiting_gone.len() > 0 }

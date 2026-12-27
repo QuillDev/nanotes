@@ -1,0 +1,50 @@
+/// Fuzzy note search. Every word of the query must appear in order; runs and word starts score higher.
+namespace nanotes.core
+
+priv fn starts_word(text: [u8], at: u64) -> bool {
+    if at == 0 { return true }
+    match text[at - 1] { ' ' | '\n' | '\t' | '\r' | '-' | '_' | '.' | '/' | '(' | ')' | '#' => true, _ => false }
+}
+
+priv fn find_byte(text: [u8], c: u8, from: u64) -> Option<u64> {
+    let at = from
+    while at < text.len() { if text[at] == c { return .Some(at) }; at += 1 }
+    .None
+}
+
+priv fn word_score(word: [u8], text: [u8]) -> Option<f64> {
+    let best: Option<f64> = .None
+    let start = find_byte(text, word[0], 0) ?? return .None
+    loop {
+        let score: f64 = 1.0
+        if starts_word(text, start) { score += 3.0 }
+        let last = start
+        for i in 1..word.len() {
+            let at = find_byte(text, word[i], last + 1) ?? return best
+            score += 1.0
+            if at == last + 1 { score += 4.0 }
+            if starts_word(text, at) { score += 3.0 }
+            last = at
+        }
+        score -= std.num.min(start, 200).to_f64() / 100.0
+        if score > (best ?? -1000000.0) { best = .Some(score) }
+        start = find_byte(text, word[0], start + 1) ?? return best
+    }
+}
+
+pub fn lower(text: str) -> str {
+    let out: Vec<u8> = []
+    for i in 0..text.len() { let c = text.byte(i); out.push(if c >= 'A' && c <= 'Z' { c + 32 } else { c }) }
+    std.text.from_utf8_lossy(out)
+}
+
+/// How well `text` answers `query`, or nothing when a word is missing.
+pub fn fuzzy_score(query: str, text: str) -> Option<f64> {
+    let hay = lower(text)
+    let total: f64 = 0.0
+    for word in lower(query).split(" ") {
+        if word.trim().len() == 0 { continue }
+        total += word_score(std.bytes.of_str(word.trim()), std.bytes.of_str(hay)) ?? return .None
+    }
+    .Some(total)
+}

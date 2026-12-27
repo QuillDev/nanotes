@@ -1,0 +1,31 @@
+/// Which way up a photo is.
+namespace nanotes.core
+
+priv fn number(b: [u8], at: u64, n: u64, is_little: bool) -> u64 {
+    if at + n > b.len() { return 0 }
+    let out: u64 = 0
+    for i in 0..n { out = out * 256 + b[if is_little { at + n - 1 - i } else { at + i }].to_u64() }
+    out
+}
+
+/// The EXIF orientation of a JPEG, 1 to 8. Anything without one is upright, which is 1.
+pub fn photo_turn(b: [u8]) -> u8 {
+    if number(b, 0, 2, false) != 0xFFD8 { return 1 }
+    let at: u64 = 2
+    while at + 4 <= b.len() && b[at] == 255 && b[at + 1] != 0xDA {
+        let size = number(b, at + 2, 2, false)
+        // "Exif", then a TIFF header whose offsets count from itself.
+        if b[at + 1] == 0xE1 && number(b, at + 4, 4, false) == 0x45786966 {
+            let base = at + 10
+            let little = number(b, base, 2, false) == 0x4949
+            let list = base + number(b, base + 4, 4, little)
+            for i in 0..number(b, list, 2, little) {
+                let entry = list + 2 + i * 12
+                if number(b, entry, 2, little) == 0x0112 { let turn = number(b, entry + 8, 2, little); return if turn >= 1 && turn <= 8 { turn.to_u8() } else { 1 } }
+            }
+        }
+        if size < 2 { return 1 }
+        at += 2 + size
+    }
+    1
+}

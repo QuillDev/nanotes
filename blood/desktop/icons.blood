@@ -1,0 +1,29 @@
+/// The app's icons, from Lucide (ISC).
+namespace nanotes.desktop
+
+@derive(Copy, Eq)
+pub enum Icon { Search, Pin, Pinned, Trash }
+
+pub struct Icons { priv ids: Vec<ui.ImageId> = [] }
+
+pub fn Icons.of(i: Icons, icon: Icon) -> ui.ImageId {
+    let at: u64 = match icon { .Search => 0, .Pin => 1, .Pinned => 2, .Trash => 3 }
+    if at < i.ids.len() { i.ids[at] } else { ui.ImageId.none() }
+}
+
+priv const PIN: str = "<path d=\"M12 17v5\"/><path d=\"M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z\"/>"
+
+pub fn load_icons(mut sh: ui.Window) -> Icons needs { ui.WindowHost } {
+    let out = Icons {}
+    let drawn: [(str, str, str); 4] = [
+        ("#8b90a0", "none", "<circle cx=\"11\" cy=\"11\" r=\"7\"/><path d=\"m20 20-3.2-3.2\"/>"),
+        ("#8b90a0", "none", PIN),
+        ("#db2777", "#db2777", PIN),
+        ("#8b90a0", "none", "<path d=\"M10 11v6\"/><path d=\"M14 11v6\"/><path d=\"M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6\"/><path d=\"M3 6h18\"/><path d=\"M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2\"/>"),
+    ]
+    for (line, fill, body) in drawn {
+        let doc = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><g fill=\"$fill\" stroke=\"$line\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\">$body</g></svg>"
+        out.ids.push(if (try svg.render(doc, 56, 56)).ok() is .Some(art) { sh.upload_image(art.pixels, 56, 56) } else { ui.ImageId.none() })
+    }
+    out
+}

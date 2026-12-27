@@ -1,0 +1,79 @@
+namespace nanotes.core
+
+priv fn typed(keys: [str]) -> Pad {
+    let p = Pad.new("")
+    for k in keys { if k == "\n" { p.newline() } else if k == "<" { p.backspace() } else { p.write(k) } }
+    p
+}
+
+test "brackets and a space start a task, and Enter carries it on" {
+    let p = typed(["[", "]", " ", "milk", "\n", "eggs"])
+    assert p.text == "- [ ] milk\n- [ ] eggs"
+    p.toggle_task(0)
+    assert p.text == "- [x] milk\n- [ ] eggs"
+    p.newline()
+    p.newline()
+    assert p.text == "- [x] milk\n- [ ] eggs\n"
+}
+
+test "a fence closes itself and Backspace takes it off again" {
+    let p = typed(["```ts", "\n", "let x", "<", "y"])
+    assert p.text == "```ts\nlet y\n```"
+    p.set_lang(0, "rust")
+    assert p.text == "```rust\nlet y\n```"
+    p.go(p.lines[1].at.from, false)
+    p.backspace()
+    assert p.text == "let y"
+}
+
+test "backticks typed in a block stay inside it" {
+    let p = typed(["```", "\n", "`", "`", "`"])
+    assert p.text == "````\n```\n````"
+    p.write("x")
+    assert p.text == "````\n```x\n````"
+}
+
+test "the caret passes hidden marks and fences" {
+    let p = Pad.new("# Hi\na **b** c\n```\ncode\n```\nend")
+    assert p.settle(0, true) == 2
+    let bold = p.lines[1].at.from + 2
+    assert p.right_of(bold) == bold + 3
+    let start = p.lines[3].at.from
+    assert p.left_of(start) == p.lines[1].at.to
+    assert p.right_of(p.lines[1].at.to) == start
+    assert p.right_of(p.lines[3].at.to) == p.lines[5].at.from
+}
+
+test "typing undoes in one step and redoes" {
+    let p = typed(["a", "b", "c"])
+    p.pause()
+    p.write("d")
+    assert p.step_back() && p.text == "abc"
+    assert p.step_back() && p.text == ""
+    assert !p.step_back()
+    assert p.step_forward() && p.text == "abc"
+}
+
+test "text from another device moves the caret and leaves undo to what was typed here" {
+    let p = typed(["mine"])
+    p.follow("theirs mine")
+    assert p.caret == 11
+    assert p.step_back()
+    assert p.text == "theirs "
+}
+
+test "undo and redo still fit after a change elsewhere" {
+    let p = typed(["one two"])
+    p.change(0, 3, "1", 1)
+    assert p.step_back() && p.text == "one two"
+    p.follow("one two three")
+    assert p.step_forward() && p.text == "1 two three"
+    p.follow("zero 1 two three")
+    assert p.step_back() && p.text == "zero one two three"
+}
+
+test "a path is completed only inside a link's target" {
+    assert Pad.new("see ![](~/pic").link_target() == .Some(8)
+    assert Pad.new("(~/pic").link_target() is .None
+    assert Pad.new("![](~/a.png) then").link_target() is .None
+}
