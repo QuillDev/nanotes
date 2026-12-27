@@ -38,7 +38,8 @@ priv fn edit_op(key: ui.KeyIn, m: ui.Mods) -> Option<EditOp> {
     }
 }
 
-priv fn edit_reply(e: ui.InputEvent, pressed: bool, listing: bool) -> ui.Reply<Msg> {
+/// A long press on a phone comes as the right button, and opens links as Ctrl+click does.
+priv fn edit_reply(e: ui.InputEvent, pressed: bool, listing: bool, is_phone: bool) -> ui.Reply<Msg> {
     if listing && e.kind is .Key { key, .. } {
         match key {
             .Down => return .Send(.Edit(.MenuStep(true))), .Up => return .Send(.Edit(.MenuStep(false))),
@@ -46,7 +47,7 @@ priv fn edit_reply(e: ui.InputEvent, pressed: bool, listing: bool) -> ui.Reply<M
         }
     }
     match e.kind {
-        .Down { button, clicks } => if button is .Left { .Send(.Edit(.Press { x: e.x, y: e.y, clicks, extend: e.mods.shift, follow: e.mods.cmd })) } else { .Pass },
+        .Down { button, clicks } => if button is .Left { .Send(.Edit(.Press { x: e.x, y: e.y, clicks, extend: e.mods.shift, follow: e.mods.cmd })) } else if is_phone && button is .Right { .Send(.Edit(.Press { x: e.x, y: e.y, clicks: 1, extend: false, follow: true })) } else { .Pass },
         .Move => if pressed { .Send(.Edit(.Drag { x: e.x, y: e.y })) } else { .Pass },
         .Up { .. } | .Cancel => .Send(.Edit(.Release)),
         .Wheel { dy, .. } => .Send(.Edit(.Wheel(dy))),
@@ -64,7 +65,7 @@ pub fn search_id() -> ui.Id { ui.Id.root().child("root").child("search").child("
 
 priv fn draw_note(s: State, mut v: ui.View<Msg>) {
     v.stack("note", ui.Box { h: .Fixed(s.view_h()), style: v.style(ui.Style { clip_children: true, tab_stop: .Stop }) }) { mut v =>
-        let (left, up) = (PAD_X, PAD_Y - s.top)
+        let (left, up) = (s.pad_x(), PAD_Y - s.top)
         let view = s.view_h()
         let card = ink(0x0c0a12)
         let edge = ink(PINK, 0.5)
@@ -118,8 +119,9 @@ priv fn draw_note(s: State, mut v: ui.View<Msg>) {
         }
     }
     let pressed = s.is_pressed
+    let is_phone = s.is_phone
     let listing = s.menu.kind is .Paths { .. }
-    v.on_input { move e => edit_reply(e, pressed, listing) }
+    v.on_input { move e => edit_reply(e, pressed, listing, is_phone) }
 }
 
 priv fn draw_bar(s: State, mut v: ui.View<Msg>) {
@@ -135,11 +137,14 @@ priv fn draw_bar(s: State, mut v: ui.View<Msg>) {
             }
         }
         v.row("actions", ui.Box { h: .Fill, justify: .End, align: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: 12.0, bottom: 0.0 } }) { mut v =>
+            if s.is_phone {
+                v.button_box("settings", "Settings", .Fixed(74.0), .Fixed(32.0), v.style(ui.Style { bg: .Some(ui.Color.clear()), color: .Some(ink(MUTED)), radius: 7.0, font: ui.Font.aligned(12.5, SANS_MEDIUM, .Center) }), .Settings)
+            }
             v.button_box("new", "+", .Fixed(28.0), .Fixed(28.0), v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(ink(0x17171b)), color: .Some(ink(MUTED)), hover_color: .Some(ink(BRIGHT)), radius: 7.0, font: ui.Font.aligned(18.0, SANS, .Center) }), .New)
             v.describe(0, "New note")
         }
     }
-    nako.ui.drag_window(mut v, s.grabbed, { op => Msg.Frame(op) })
+    if !s.is_phone { nako.ui.drag_window(mut v, s.grabbed, { op => Msg.Frame(op) }) }
 }
 
 priv fn icon_button(mut v: ui.View<Msg>, key: str, label: str, icon: ui.ImageId, move msg: Msg) {
@@ -190,7 +195,7 @@ priv fn draw_menu(s: State, mut v: ui.View<Msg>) {
     let shown = std.num.min(std.num.max(s.menu.rows.len(), 1), if is_lang { 5 } else { 7 })
     let first = if s.menu.picked >= shown { s.menu.picked + 1 - shown } else { 0 }
     let h = 12.0 + shown.to_f32() * ROW_H + if is_lang { 34.0 } else { 0.0 }
-    let (x, top, below) = (PAD_X + if is_lang { 0.0 } else { s.caret.x }, s.caret.y, s.caret.y + s.caret.h + 6.0)
+    let (x, top, below) = (s.pad_x() + if is_lang { 0.0 } else { s.caret.x }, s.caret.y, s.caret.y + s.caret.h + 6.0)
     if s.menu.kind is .Languages { line } { for r in s.page.rows { if r.line == line && r.kind is .Head { .. } { top = r.y; below = r.y + r.h } } }
     let up = BAR_H + PAD_Y - s.top
     let y = if below + up + h + 8.0 <= s.h { below + up } else { std.num.max(top + up - h - 4.0, 8.0) }

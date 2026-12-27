@@ -1,0 +1,22 @@
+/// Blood 0.0.24 exposes only the root package's JNI symbols from a cdylib.
+namespace nanotes.android
+
+@export("Java_moe_quill_nativeui_BloodView_runApp")
+pub fn run(env: u64, class: u64) {
+    provide { std.Unsafe } {
+        provide { std.sys.Host, Setting, http.DnsLookup, std.tasks.PoolTasks, android_view.Bridge, nako.native.Window, nako.native.Files, nako_tls.Native, nako_tls.C.Live(nako_tls.contexts(true)) } {
+            provide { nako_tls.OpenSsl(""), OnPhone } { android_view.run(env, class) { take_folders(); let _ = nanotes.desktop.start() } }
+        }
+    }
+}
+@export("Java_moe_quill_nativeui_BloodView_event")
+pub fn event(_env: u64, _class: u64, kind: i32, mods: i32, a: i32, b: i32) {
+    provide { std.Unsafe } { provide { android_view.Surface } { android_view.event(kind, mods, a, b) } }
+}
+@export("Java_moe_quill_nativeui_BloodView_window")
+pub fn window(env: u64, _class: u64, surface: u64, w: i32, h: i32, scale: f32) {
+    provide { std.Unsafe } { provide { android_view.Surface } { android_view.window(env, surface, w, h, scale) } }
+}
+@export("uname") pub fn uname(out: u64) -> i32 {
+    provide { std.Unsafe } { provide { android_view.Libc } { android_view.uname(out) } }
+}

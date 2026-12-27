@@ -9,3 +9,4 @@ dist-web
 # Blood
 /blood/.blood/
 /blood/build/
+/blood/android/build/

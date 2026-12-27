@@ -24,6 +24,7 @@ pub enum Msg {
 pub struct State {
     pub config: nanotes.core.Config = nanotes.core.Config {}
     pub root: str = ""
+    pub is_phone: bool = false
     /// Empty until a new note is first saved.
     pub note: str = ""
     pub saved: str = ""
@@ -73,12 +74,13 @@ pub struct State {
 }
 
 pub const BAR_H: f32 = 44.0
-pub const PAD_X: f32 = 42.0
 pub const PAD_Y: f32 = 30.0
 priv const BLINK_NS: u64 = 530_000_000
 /// The caret stays lit after this long, so an idle window stops drawing.
 priv const BLINK_FOR_NS: u64 = 10_000_000_000
 
+/// The space beside the note.
+pub fn State.pad_x(s: State) -> f32 { if s.is_phone { 20.0 } else { 42.0 } }
 pub fn State.view_h(s: State) -> f32 { std.num.max(s.h - BAR_H, 1.0) }
 
 pub fn State.open(mut s: State, note: str, text: str) {
@@ -161,7 +163,7 @@ pub fn update(mut s: State, move msg: Msg) needs { std.sys.Env, std.sys.Fs, std.
             s.find()
         },
         .Trash(note) => {
-            match try delete_note(s.root, note) {
+            match try delete_note(s.root, note, s.is_phone) {
                 .Ok(_) => {
                     s.dropping(note)
                     s.config.pinned = [p.clone() for p in s.config.pinned if p != note]
@@ -217,7 +219,7 @@ priv fn State.near(s: State, sh: ui.Window, x: f32, y: f32, down: bool) -> u64 n
 }
 
 priv fn State.lay(mut s: State, sh: ui.Window) needs { ui.WindowHost } {
-    let room = std.num.max(s.w - 2.0 * PAD_X, 80.0)
+    let room = std.num.max(s.w - 2.0 * s.pad_x(), 80.0)
     if s.room == room && s.laid == s.pad.text && s.page.rows.len() > 0 { return }
     s.page = lay_out(sh, s.pad.text, s.pad.lines, s.pictures, room)
     for line in s.pad.lines { for source in line.images { if !s.pictures.contains(source) {
@@ -233,7 +235,7 @@ pub fn State.turn(mut s: State, mut sh: ui.Window) -> bool needs { ui.WindowHost
     let now = std.perf.now_ns()
     let ops = std.mem.replace(mut s.ops, [])
     let lit = !s.is_focused || now - s.blink_from > BLINK_FOR_NS || (now - s.blink_from) / BLINK_NS % 2 == 0
-    if ops.len() == 0 && s.laid == s.pad.text && s.room == std.num.max(s.w - 2.0 * PAD_X, 80.0) && s.page.rows.len() > 0 {
+    if ops.len() == 0 && s.laid == s.pad.text && s.room == std.num.max(s.w - 2.0 * s.pad_x(), 80.0) && s.page.rows.len() > 0 {
         let was = s.is_lit
         s.is_lit = lit
         return was != lit
@@ -270,7 +272,7 @@ pub fn State.turn(mut s: State, mut sh: ui.Window) -> bool needs { ui.WindowHost
             .Redo => { let _ = s.pad.step_forward() },
             .Unwrap(line) => s.pad.unwrap(line),
             .Press { x, y, clicks, extend, follow } => {
-                let (px, py) = (x - PAD_X, y - PAD_Y + s.top)
+                let (px, py) = (x - s.pad_x(), y - PAD_Y + s.top)
                 let hit = s.page.rows.clone()
                 let done = false
                 for r in hit {
@@ -292,7 +294,7 @@ pub fn State.turn(mut s: State, mut sh: ui.Window) -> bool needs { ui.WindowHost
                 else if clicks > 2 { let l = s.pad.lines[s.pad.line_at(at)].at; s.pad.anchor = s.pad.settle(l.from, true); s.pad.caret = l.to }
                 else { s.pad.go(at, extend) }
             },
-            .Drag { x, y } => if s.is_pressed { let to = s.near(sh, x - PAD_X, y - PAD_Y + s.top, true); s.pad.go(to, true) },
+            .Drag { x, y } => if s.is_pressed { let to = s.near(sh, x - s.pad_x(), y - PAD_Y + s.top, true); s.pad.go(to, true) },
             .Release => s.is_pressed = false,
             .Wheel(dy) => s.top += dy,
             .Focus(on) => { s.is_focused = on; s.is_pressed = false; if !on { s.mark = "" } },
