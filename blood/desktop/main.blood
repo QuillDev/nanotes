@@ -34,14 +34,14 @@ priv fn is_on_screen(f: nanotes.core.Frame, sh: ui.Window) -> bool needs { ui.Wi
     wide >= 80.0 && tall >= 80.0
 }
 
-priv fn run(line: Line, asks: std.sync.Channel<Ask>, news: std.sync.Channel<Loaded>, requests: std.sync.Channel<Request>, orders: std.sync.Channel<Order>, heard: std.sync.Channel<News>) -> u8 needs { ui.WindowHost, nako.native.Files, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Stdio } {
+priv fn run(line: Line, asks: std.sync.Channel<Ask>, news: std.sync.Channel<Loaded>, requests: std.sync.Channel<Request>, orders: std.sync.Channel<Order>, heard: std.sync.Channel<News>) -> u8 needs { ui.WindowHost, nako.native.Files, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Stdio, Phone } {
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
     defer r.close()
     r.set_quit_policy(.Explicit)
     r.set_idle_wait_ms(50)
-    let fonts = std.path.join(nako.native.asset_folder("fonts"), "fonts")
+    let fonts = std.sys.Env.var("NANOTES_FONTS") ?? std.path.join(nako.native.asset_folder("fonts"), "fonts")
     for (face, file) in [(SANS, "Inter-Regular"), (SANS_MEDIUM, "Inter-Medium"), (SANS_BOLD, "Inter-SemiBold"), (SANS_SLANT, "Inter-Oblique")] { r.font(face, "$fonts/$file.ttf") }
-    let s = State {}
+    let s = State { is_phone: Phone.here() }
     let raw: Option<str> = try { .Some(std.sys.Fs.read_text(std.path.join(config_folder(), "settings.json"))?) } catch { _ => .None }
     s.config = nanotes.core.read_config(raw ?? "{}")
     match try open_folder(s.config.notes_dir) { .Ok(root) => s.root = root.clone(), .Err(e) => s.problem = e.why.clone() }
@@ -54,6 +54,7 @@ priv fn run(line: Line, asks: std.sync.Channel<Ask>, news: std.sync.Channel<Load
     let first_spot: Option<ui.app.Point> = if place is .Some(f) { .Some(ui.app.Point { x: f.x.to_f32(), y: f.y.to_f32() }) } else { .None }
     let looked_at: u64 = 0
     let was_visible = false
+    let had_keys = false
     loop {
         let going = r.next(mut s,
             { s, mut sh =>
@@ -81,6 +82,7 @@ priv fn run(line: Line, asks: std.sync.Channel<Ask>, news: std.sync.Channel<Load
             if !ok { std.sys.Stdio.eprintln("nanotes: this desktop didn't take ${s.config.hotkey}. Bind a key to `nanotes --toggle` there instead.") }
         }
         s.is_front = r.focused(ui.app.MAIN)
+        if Phone.here() { s.hear_phone(); s.visible = true }
         while line.next() is .Some(c) { let _ = r.send(mut s, ui.app.MAIN, .Call(c.clone())) { mut s, move msg, mut _c => update(mut s, move msg) } }
         let shown = s.visible
         s.come_forward()
@@ -106,6 +108,9 @@ priv fn run(line: Line, asks: std.sync.Channel<Ask>, news: std.sync.Channel<Load
                 if s.visible && std.mem.replace(mut s.raise, .None) is .Some(token) { lw.sh.raise(token) }
                 while news.try_recv() is .Ok(p) { s.take_picture(mut lw.sh, p) }
                 changed = s.turn(mut lw.sh)
+                // A phone shows its keyboard only for a place that takes text.
+                let types = s.is_focused && !s.settings.is_open && !s.is_searching
+                if s.is_phone && types != had_keys { had_keys = types; if types { let _ = lw.sh.set_ime_cursor(ui.ImeCursor.at(s.caret, 0, 0)) } else if s.settings.is_open { let _ = lw.sh.set_ime_cursor(ui.ImeCursor.inactive()) } }
                 let said: Vec<News> = []
                 let _ = heard.drain(mut said)
                 if s.sync_turn(said) { changed = true; let _ = s.turn(mut lw.sh); s.place_marks(lw.sh) }
@@ -114,7 +119,10 @@ priv fn run(line: Line, asks: std.sync.Channel<Ask>, news: std.sync.Channel<Load
                 if changed { s.drop_pictures(mut lw.sh) }
             }
         }
-        for ask in std.mem.replace(mut s.asks, []) { let _ = asks.send(ask.clone()) }
+        for ask in std.mem.replace(mut s.asks, []) {
+            if Phone.here() && ask is .Open(target) { Phone.tell("open", target); continue }
+            let _ = asks.send(ask.clone())
+        }
         if s.pad.text != s.saved && std.perf.now_ns() - s.changed_at > SAVE_NS { s.pad.pause(); s.save(); s.changed_at = std.perf.now_ns(); changed = true }
         if s.note.len() > 0 { s.config.note_path = s.note.clone() }
         let now = nanotes.core.write_config(s.config)
@@ -129,7 +137,7 @@ priv fn run(line: Line, asks: std.sync.Channel<Ask>, news: std.sync.Channel<Load
 }
 
 /// Runs the window beside the threads that read pictures and open links.
-priv fn serve(line: Line) -> u8 needs { ui.WindowHost, nako.native.Files, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks, http.Tls, http.HostLookup } {
+priv fn serve(line: Line) -> u8 needs { ui.WindowHost, nako.native.Files, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks, http.Tls, http.HostLookup, Phone } {
     let asks: std.sync.Channel<Ask> = std.sync.Channel.new(0)
     defer std.sync.Channel.release(move asks)
     let news: std.sync.Channel<Loaded> = std.sync.Channel.new(0)
@@ -161,14 +169,14 @@ priv fn serve(line: Line) -> u8 needs { ui.WindowHost, nako.native.Files, std.sy
 }
 
 /// `--toggle` shows or hides the running copy, or starts one. Without it a second start only shows it.
-priv fn start() -> u8 needs { ui.WindowHost, nako.native.Files, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.Unix, std.tasks.Tasks, http.Tls, http.HostLookup } {
+pub fn start() -> u8 needs { ui.WindowHost, nako.native.Files, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.Unix, std.tasks.Tasks, http.Tls, http.HostLookup, Phone } {
     let folder = config_folder()
     let opened = try Line.open(folder)
     match move opened {
         .Ok(.Some(line)) => { defer line.close(); serve(line) },
         .Ok(.None) => if call(folder, Call { toggles: std.os.args().contains("--toggle"), token: std.sys.Env.var("XDG_ACTIVATION_TOKEN") ?? "" }) { 0 } else { std.sys.Stdio.eprintln("nanotes: the running copy didn't answer"); 1 },
-        .Err(_) => { std.sys.Stdio.eprintln("nanotes: can't use $folder"); 1 },
+        .Err(e) => { let why = "can't use $folder: ${std.text.show(e)}"; std.sys.Stdio.eprintln("nanotes: $why"); Phone.tell("trouble", why); 1 },
     }
 }
 
-pub fn main() -> u8 { provide { std.Unsafe } { provide { std.sys.Host, http.DnsLookup, std.tasks.PoolTasks, nako.native.Host, nako_tls.Native, nako_tls.C.Live(nako_tls.contexts(false)) } { provide { nako_tls.OpenSsl("") } { start() } } } }
+pub fn main() -> u8 { provide { std.Unsafe } { provide { std.sys.Host, http.DnsLookup, std.tasks.PoolTasks, nako.native.Host, nako_tls.Native, nako_tls.C.Live(nako_tls.contexts(false)) } { provide { nako_tls.OpenSsl(""), Phone.Absent } { start() } } } }

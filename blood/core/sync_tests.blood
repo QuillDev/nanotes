@@ -128,3 +128,11 @@ test "words typed after the server answered, or that it dropped, don't count as 
     if read_word(said.replace("\"type\":\"yjs-update\"", "\"rev\":2,\"type\":\"yjs-update\"")) is .Change { update, .. } { let _ = (try host.apply(unwire(update) ?? [])).is_ok() }
     assert whole_text(std.enc.base64_str(host.save(), .Standard)) == .Some(l.text())
 }
+
+test "a server address is tidied, and anything else is refused" {
+    assert server_url(" Https://Notes.a.test:80/ ") == .Some("https://Notes.a.test:80")
+    assert server_url("http://a.test") == .Some("http://a.test")
+    assert server_url("a.test") is .None
+    assert server_url("https://") is .None
+    assert server_url("ftp://a.test") is .None
+}

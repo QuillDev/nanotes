@@ -1,0 +1,16 @@
+/// The notes window inside an Android activity. The Java side is in `../../android-blood`.
+Package {
+    name: "nanotes.android"
+    version: "0.5.0"
+    deps: [
+        Dep { name: "nanotes.desktop", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "android_view", allow_ffi: true }
+        Dep { name: "nako.native", allow_ffi: true }
+        Dep { name: "nako_tls", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+    ffi: Ffi {
+        symbols: ["Java_moe_quill_nativeui_BloodView_*", "uname", "setenv"]
+        common: Link { libs: ["nako_native", "ssl", "crypto", "android", "log", "dl"], lib_dirs: ["build/lib/arm64-v8a"] }
+    }
+}

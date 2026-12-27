@@ -166,36 +166,38 @@ pub fn draw_settings(s: State, mut v: ui.View<Msg>) {
             v.button_box("close", "×", .Fixed(26.0), .Fixed(26.0), v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(ink(WHITE, 0.08)), color: .Some(ink(MUTED)), radius: 6.0, font: ui.Font.aligned(15.0, SANS, .Center) }), .Settings)
             v.describe(0, "Close settings")
         }
-        rule(mut v, "r0")
-        label(mut v, "folder-name", "NOTES FOLDER", 10.0, MUTED, SANS_BOLD)
         let box = well(mut v)
-        v.field("folder", "Notes folder", s.settings.folder, ui.FieldSpec { h: .Fixed(27.0), style: box }, { move text => Msg.Set(.Folder(move text)) })
-        if s.settings.offers.len() > 0 {
-            v.on_key(.Down, ui.Mods {}, .Set(.Step(true)))
-            v.on_key(.Up, ui.Mods {}, .Set(.Step(false)))
-            v.on_key(.Tab, ui.Mods {}, .Set(.Accept(s.settings.offer)))
-        }
-        v.on_key(.Enter, ui.Mods {}, .Set(if s.settings.offers.len() > 0 { .Accept(s.settings.offer) } else { .Commit }))
-        if s.settings.offers.len() > 0 {
-            v.col("offers", ui.Box { pad: ui.Insets.all(4.0), style: v.style(ui.Style { bg: .Some(ink(0x0e0e12)), border_w: 1.0, border: .Some(ink(WHITE, 0.11)), radius: 8.0 }) }) { mut v =>
-                for i in 0..std.num.min(s.settings.offers.len(), 8) {
-                    let look = v.style(ui.Style { bg: .Some(if i == s.settings.offer { ink(PINK, 0.28) } else { ui.Color.clear() }), hover_bg: .Some(ink(PINK, 0.18)), color: .Some(ink(TEXT)), radius: 6.0, font: ui.Font.sized(12.0, SANS), pad: ui.Insets.xy(8.0, 0.0) })
-                    v.row_ix(i, ui.Box { h: .Fixed(26.0) }) { mut v => v.button_box("offer", s.settings.offers[i].label, .Fill, .Fill, look, .Set(.Accept(i))) }
+        if !s.is_phone {
+            rule(mut v, "r0")
+            label(mut v, "folder-name", "NOTES FOLDER", 10.0, MUTED, SANS_BOLD)
+            v.field("folder", "Notes folder", s.settings.folder, ui.FieldSpec { h: .Fixed(27.0), style: box }, { move text => Msg.Set(.Folder(move text)) })
+            if s.settings.offers.len() > 0 {
+                v.on_key(.Down, ui.Mods {}, .Set(.Step(true)))
+                v.on_key(.Up, ui.Mods {}, .Set(.Step(false)))
+                v.on_key(.Tab, ui.Mods {}, .Set(.Accept(s.settings.offer)))
+            }
+            v.on_key(.Enter, ui.Mods {}, .Set(if s.settings.offers.len() > 0 { .Accept(s.settings.offer) } else { .Commit }))
+            if s.settings.offers.len() > 0 {
+                v.col("offers", ui.Box { pad: ui.Insets.all(4.0), style: v.style(ui.Style { bg: .Some(ink(0x0e0e12)), border_w: 1.0, border: .Some(ink(WHITE, 0.11)), radius: 8.0 }) }) { mut v =>
+                    for i in 0..std.num.min(s.settings.offers.len(), 8) {
+                        let look = v.style(ui.Style { bg: .Some(if i == s.settings.offer { ink(PINK, 0.28) } else { ui.Color.clear() }), hover_bg: .Some(ink(PINK, 0.18)), color: .Some(ink(TEXT)), radius: 6.0, font: ui.Font.sized(12.0, SANS), pad: ui.Insets.xy(8.0, 0.0) })
+                        v.row_ix(i, ui.Box { h: .Fixed(26.0) }) { mut v => v.button_box("offer", s.settings.offers[i].label, .Fill, .Fill, look, .Set(.Accept(i))) }
+                    }
                 }
             }
-        }
-        rule(mut v, "r1")
-        row(mut v, "hotkey-row", "New note hotkey") { mut v =>
-            let on = s.settings.is_recording
-            let words = if on { "Press keys…" } else { nanotes.core.hotkey_label(s.config.hotkey) }
-            v.row("hotkey", ui.Box { w: .Fixed(110.0), h: .Fixed(27.0), align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(ink(if on { PINK } else { 0x17171b })), border_w: 1.0, border: .Some(ink(WHITE, 0.11)), radius: 7.0, tab_stop: .Stop }) }) { mut v => label(mut v, "keys", words, 12.0, TEXT, SANS_MEDIUM) }
-            v.on_input { move e => match e.kind {
-                .Down { .. } => .Send(.Set(.Record)),
-                .Key { key, .. } => if on { .Send(.Set(.Pressed { key, mods: e.mods })) } else { .Pass },
-                .Text { .. } => if on { .Take } else { .Pass },
-                .Blur => if on { .Send(.Set(.Record)) } else { .Pass },
-                _ => .Pass,
-            } }
+            rule(mut v, "r1")
+            row(mut v, "hotkey-row", "New note hotkey") { mut v =>
+                let on = s.settings.is_recording
+                let words = if on { "Press keys…" } else { nanotes.core.hotkey_label(s.config.hotkey) }
+                v.row("hotkey", ui.Box { w: .Fixed(110.0), h: .Fixed(27.0), align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(ink(if on { PINK } else { 0x17171b })), border_w: 1.0, border: .Some(ink(WHITE, 0.11)), radius: 7.0, tab_stop: .Stop }) }) { mut v => label(mut v, "keys", words, 12.0, TEXT, SANS_MEDIUM) }
+                v.on_input { move e => match e.kind {
+                    .Down { .. } => .Send(.Set(.Record)),
+                    .Key { key, .. } => if on { .Send(.Set(.Pressed { key, mods: e.mods })) } else { .Pass },
+                    .Text { .. } => if on { .Take } else { .Pass },
+                    .Blur => if on { .Send(.Set(.Record)) } else { .Pass },
+                    _ => .Pass,
+                } }
+            }
         }
         rule(mut v, "r2")
         row(mut v, "looks-row", "Appearance") { mut v =>
@@ -215,17 +217,19 @@ pub fn draw_settings(s: State, mut v: ui.View<Msg>) {
             v.button_box("sync-fold", if s.settings.shows_sync { "Hide" } else { "Show" }, .Fixed(56.0), .Fixed(27.0), box, .Set(.SyncFold))
         }
         if s.settings.shows_sync { draw_sync(s, mut v, box) }
-        rule(mut v, "r4")
-        row(mut v, "login-row", "Launch at login") { mut v =>
-            let on = s.settings.at_login
-            v.row("login", ui.Box { w: .Fixed(36.0), h: .Fixed(20.0), align: .Center, justify: if on { .End } else { .Start }, pad: ui.Insets.all(3.0), style: v.style(ui.Style { bg: .Some(if on { ink(PINK) } else { ink(WHITE, 0.18) }), radius: 10.0 }) }) { mut v =>
-                v.on_click(.Set(.Login))
-                v.describe(0, "Launch at login")
-                v.describe_switch(on)
-                v.rect("knob", ui.Box { w: .Fixed(14.0), h: .Fixed(14.0), style: v.style(ui.Style { bg: .Some(ink(WHITE)), radius: 7.0 }) })
+        if !s.is_phone {
+            rule(mut v, "r4")
+            row(mut v, "login-row", "Launch at login") { mut v =>
+                let on = s.settings.at_login
+                v.row("login", ui.Box { w: .Fixed(36.0), h: .Fixed(20.0), align: .Center, justify: if on { .End } else { .Start }, pad: ui.Insets.all(3.0), style: v.style(ui.Style { bg: .Some(if on { ink(PINK) } else { ink(WHITE, 0.18) }), radius: 10.0 }) }) { mut v =>
+                    v.on_click(.Set(.Login))
+                    v.describe(0, "Launch at login")
+                    v.describe_switch(on)
+                    v.rect("knob", ui.Box { w: .Fixed(14.0), h: .Fixed(14.0), style: v.style(ui.Style { bg: .Some(ink(WHITE)), radius: 7.0 }) })
+                }
             }
+            rule(mut v, "r5")
+            row(mut v, "updates-row", "Updates") { mut v => v.button_box("releases", "Releases", .Fixed(80.0), .Fixed(27.0), box, .Set(.Releases)) }
         }
-        rule(mut v, "r5")
-        row(mut v, "updates-row", "Updates") { mut v => v.button_box("releases", "Releases", .Fixed(80.0), .Fixed(27.0), box, .Set(.Releases)) }
     }
 }

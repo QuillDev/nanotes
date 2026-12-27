@@ -11,9 +11,10 @@ pub struct Remote { pub id: str, pub path: str, pub content: str, pub hash: str,
 
 pub fn hash_of(text: str) -> str { std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(text))) }
 
-/// The address without a trailing slash, or nothing when it isn't one.
+/// The address without a trailing slash, or nothing when it isn't one. Phone keyboards may start it with a capital.
 pub fn server_url(raw: str) -> Option<str> {
     let url = raw.trim().clone()
+    if (try url.find("://")).ok() is .Some(at) { url = "${lower(url[0..at].clone())}${url[at..]}" }
     while url.ends_with("/") { url = url[0..url.len() - 1].clone() }
     if (url.starts_with("http://") && url.len() > 7) || (url.starts_with("https://") && url.len() > 8) { .Some(url) } else { .None }
 }

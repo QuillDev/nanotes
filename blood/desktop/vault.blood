@@ -73,10 +73,11 @@ pub fn write_note(root: str, note: str, text: str) -> str needs { std.sys.Fs } f
     name
 }
 
-/// Moves a note to the system trash.
-pub fn delete_note(root: str, note: str) needs { std.sys.Fs, std.sys.Process } fails { Trouble } {
+/// Moves a note to the system trash. A phone has none, so there it is gone.
+pub fn delete_note(root: str, note: str, for_good: bool) needs { std.sys.Fs, std.sys.Process } fails { Trouble } {
     let path = place(root, note)?
     if !is_there(path) { return }
+    if for_good { if (try std.sys.Fs.remove(path)).is_err() { fail Trouble { why: "Can't delete $note" } }; return }
     let command = std.sys.Command { args: ["trash", "--", path.clone()], ..std.sys.command("gio") }
     let done: bool = try { let _ = std.sys.Process.run(command)?; true } catch { _ => false }
     if !done { fail Trouble { why: "Can't move $note to the trash" } }
