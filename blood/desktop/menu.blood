@@ -6,7 +6,7 @@ pub enum MenuKind { None, Languages { line: u64 }, Paths { from: u64 } }
 
 pub struct MenuRow { pub label: str, pub value: str, pub is_folder: bool = false }
 
-pub struct Menu { pub kind: MenuKind = MenuKind.None, pub query: str = "", pub rows: Vec<MenuRow> = [], pub picked: u64 = 0 }
+pub struct Menu { pub kind: MenuKind = MenuKind.None, pub query: str = "", pub rows: Vec<MenuRow> = [], pub picked: u64 = 0, pub rolled: f32 = 0.0 }
 
 pub fn Menu.is_open(m: Menu) -> bool { !(m.kind is .None) }
 
@@ -20,6 +20,24 @@ pub fn path_menu(p: nanotes.core.Pad) -> Menu needs { std.sys.Env, std.sys.Fs } 
     let rows = [MenuRow { label: if s.is_dir { "${s.label}/" } else { s.label.clone() }, value: s.value.clone(), is_folder: s.is_dir } for s in suggest_paths(p.text[from..p.caret].clone(), false)]
     if rows.len() == 0 { return Menu {} }
     Menu { kind: .Paths { from }, rows }
+}
+
+/// How many rows a wheel or a finger moves a list, down above zero. A notch is one row, and a finger goes a row's height for each. `rolled` keeps what is left over.
+pub fn rows_rolled(mut rolled: f32, dy: f32, precise: bool) -> i64 {
+    if !precise { rolled = 0.0; return if dy > 0.0 { 1 } else if dy < 0.0 { -1 } else { 0 } }
+    rolled += dy
+    let rows = (rolled / ROW_H).trunc()
+    rolled -= rows * ROW_H
+    rows.to_i64()
+}
+
+test "a finger moves a list a row for each row's height, and a notch moves it one" {
+    let rolled: f32 = 0.0
+    assert rows_rolled(mut rolled, 20.0, true) == 0
+    assert rows_rolled(mut rolled, 20.0, true) == 1
+    assert rows_rolled(mut rolled, -40.0, true) == -1
+    assert rows_rolled(mut rolled, 120.0, false) == 1
+    assert rows_rolled(mut rolled, -3.0, false) == -1
 }
 
 pub fn Menu.step(mut m: Menu, down: bool) { if down { if m.picked + 1 < m.rows.len() { m.picked += 1 } } else if m.picked > 0 { m.picked -= 1 } }
