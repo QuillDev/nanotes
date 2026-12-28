@@ -145,7 +145,7 @@ priv fn draw_bar(s: State, mut v: ui.View<Msg>) {
     if !s.is_phone && !s.tab.is_on { nako.ui.drag_window(mut v, s.grabbed, { op => Msg.Frame(op) }) }
 }
 
-priv const ROW_H: f32 = 29.0
+pub const ROW_H: f32 = 29.0
 
 /// The search, grown down from the title over the note.
 priv fn draw_search(s: State, mut v: ui.View<Msg>) {
@@ -174,7 +174,7 @@ priv fn draw_search(s: State, mut v: ui.View<Msg>) {
                 }
             }
         }
-        v.on_input { move e => if e.kind is .Wheel { dy, .. } { .Send(.Step(dy < 0.0)) } else { .Pass } }
+        v.on_input { move e => if e.kind is .Wheel { dy, precise, .. } { .Send(.Roll { dy, precise }) } else { .Pass } }
     }
 }
 
@@ -208,7 +208,7 @@ priv fn draw_menu(s: State, mut v: ui.View<Msg>) {
                 v.row_ix(i, ui.Box { h: .Fixed(ROW_H), align: .Center }) { mut v => list_row(mut v, "row", s.menu.rows[i].label, 27.0, 12.5, i == s.menu.picked, .Edit(.MenuTake(.Some(i)))) }
             }
         }
-        v.on_input { move e => if e.kind is .Wheel { dy, .. } { .Send(.Edit(.MenuStep(dy > 0.0))) } else { .Pass } }
+        v.on_input { move e => if e.kind is .Wheel { dy, precise, .. } { .Send(.Edit(.MenuRoll { dy, precise })) } else { .Pass } }
     }
 }
 
