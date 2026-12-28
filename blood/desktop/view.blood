@@ -61,7 +61,7 @@ priv fn edit_reply(e: ui.InputEvent, pressed: bool, listing: bool, is_phone: boo
 }
 
 pub fn note_id() -> ui.Id { ui.Id.root().child("root").child("all").child("note") }
-pub fn search_id() -> ui.Id { ui.Id.root().child("root").child("search").child("panel").child("query") }
+pub fn search_id() -> ui.Id { ui.Id.root().child("root").child("search").child("panel").child("query").child("typed") }
 
 priv fn draw_note(s: State, mut v: ui.View<Msg>) {
     v.stack("note", ui.Box { h: .Fixed(s.view_h()), style: v.style(ui.Style { clip_children: true, tab_stop: .Stop }) }) { mut v =>
@@ -132,27 +132,17 @@ priv fn draw_bar(s: State, mut v: ui.View<Msg>) {
         words(mut v, if s.problem.len() > 0 { s.problem } else { title }, (s.w - w) / 2.0 + 14.0, 7.0, w - 28.0, 30.0, 12.5, SANS_BOLD, ink(if s.problem.len() > 0 { 0xff8aa9 } else { TEXT }), .Center)
         if !s.is_searching {
             v.col("find", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: (s.w - w) / 2.0, top: 7.0, right: 0.0, bottom: 0.0 } }) { mut v =>
-                v.button_box("open", "", .Fixed(w), .Fixed(30.0), v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(ink(WHITE, 0.05)), radius: 15.0 }), .Search)
-                v.describe(0, "Search notes")
+                nako.ui.press(mut v, "open", "Search notes", ui.Box { w: .Fixed(w), h: .Fixed(30.0) }, ui.Style { hover_bg: .Some(ink(WHITE, 0.05)), radius: 15.0 }, true, .Search) { mut _v => () }
             }
         }
         v.row("actions", ui.Box { h: .Fill, justify: .End, align: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: 12.0, bottom: 0.0 } }) { mut v =>
             if s.is_phone || s.tab.is_on {
-                v.button_box("settings", "Settings", .Fixed(74.0), .Fixed(32.0), v.style(ui.Style { bg: .Some(ui.Color.clear()), color: .Some(ink(MUTED)), radius: 7.0, font: ui.Font.aligned(12.5, SANS_MEDIUM, .Center) }), .Settings)
+                nako.ui.action(mut v, "settings", "Settings", 32.0, ui.Style { hover_bg: .Some(ink(0x17171b)), color: .Some(ink(MUTED)), radius: 7.0, font: ui.Font.sized(12.5, SANS_MEDIUM) }, true, .Settings, nako.ui.Icon {}, 0.0, .Fixed(74.0))
             }
-            v.button_box("new", "+", .Fixed(28.0), .Fixed(28.0), v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(ink(0x17171b)), color: .Some(ink(MUTED)), hover_color: .Some(ink(BRIGHT)), radius: 7.0, font: ui.Font.aligned(18.0, SANS, .Center) }), .New)
-            v.describe(0, "New note")
+            icon_button(mut v, "new", "New note", nako.ui.Icon { path: "M5 12h14M12 5v14", ink: .Some(ink(MUTED)), size: 16.0 }, 28.0, .New)
         }
     }
     if !s.is_phone && !s.tab.is_on { nako.ui.drag_window(mut v, s.grabbed, { op => Msg.Frame(op) }) }
-}
-
-priv fn icon_button(mut v: ui.View<Msg>, key: str, label: str, icon: ui.ImageId, move msg: Msg) {
-    v.row(key, ui.Box { w: .Fixed(22.0), h: .Fixed(22.0), align: .Center, justify: .Center, style: v.style(ui.Style { hover_bg: .Some(ink(WHITE, 0.1)), radius: 6.0 }) }) { mut v =>
-        v.on_click(move msg)
-        v.describe(0, label)
-        v.image("icon", ui.Size { w: 13.0, h: 13.0 }, icon)
-    }
 }
 
 priv const ROW_H: f32 = 29.0
@@ -167,8 +157,8 @@ priv fn draw_search(s: State, mut v: ui.View<Msg>) {
     v.col("search", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: (s.w - w) / 2.0, top: 7.0, right: 0.0, bottom: 0.0 } }) { mut v =>
         let look = ui.Style { overlay: true, bg: .Some(ink(0x171923)), radius: 15.0, border_w: 1.0, border: .Some(ink(WHITE, 0.12)), shadow_blur: 40.0, shadow_dy: 16.0, shadow_alpha: 0.6, clip_children: true }
         v.col("panel", ui.Box { w: .Fixed(w), h: .Fixed(40.0 + shown.to_f32() * ROW_H), pad: ui.Insets { left: 6.0, top: 2.0, right: 6.0, bottom: 6.0 }, style: v.style(look) }) { mut v =>
-            let plain = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear()), border: .Some(ui.Color.clear()), color: .Some(ink(WHITE)), font: ui.Font.sized(12.5, SANS), pad: ui.Insets.xy(8.0, 0.0) })
-            v.field("query", "Search notes", s.query, ui.FieldSpec { h: .Fixed(27.0), style: plain }, { move text => Msg.Query(move text) })
+            let plain = nako.ui.EntryLook { h: 27.0, look: ui.Style { color: .Some(ink(WHITE)), font: ui.Font.sized(12.5, SANS), pad: ui.Insets.xy(8.0, 0.0) }, hint: .Some(ink(MUTED)) }
+            nako.ui.text_entry(mut v, "query", "Search notes", "Search notes", s.query, plain) { move text => Msg.Query(move text) }
             v.on_key(.Down, ui.Mods {}, .Step(true))
             v.on_key(.Up, ui.Mods {}, .Step(false))
             v.on_key(.Enter, ui.Mods {}, .OpenPicked)
@@ -178,9 +168,9 @@ priv fn draw_search(s: State, mut v: ui.View<Msg>) {
                 let e = s.found[i].clone()
                 let is_pinned = s.config.pinned.contains(e.path)
                 v.row_ix(i, ui.Box { h: .Fixed(ROW_H - 1.0), align: .Center, gap: 2.0, style: v.style(ui.Style { bg: .Some(if i == s.picked { ink(PINK, 0.22) } else { ui.Color.clear() }), radius: 6.0 }) }) { mut v =>
-                    v.button_box("title", e.title, .Fill, .Fill, v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(ink(WHITE, 0.04)), color: .Some(ink(WHITE)), radius: 6.0, font: ui.Font.sized(13.0, SANS), pad: ui.Insets.xy(8.0, 0.0) }), .Open(e.path.clone()))
-                    icon_button(mut v, "pin", if is_pinned { "Unpin note" } else { "Pin note" }, s.icons.of(if is_pinned { .Pinned } else { .Pin }), .Pin(e.path.clone()))
-                    icon_button(mut v, "trash", "Delete note", s.icons.of(.Trash), .Trash(e.path.clone()))
+                    list_row(mut v, "title", e.title, ROW_H - 1.0, 13.0, i == s.picked, .Open(e.path.clone()), .Some(ui.Color.clear()))
+                    icon_button(mut v, "pin", if is_pinned { "Unpin note" } else { "Pin note" }, nako.ui.Icon { image: s.icons.of(if is_pinned { .Pinned } else { .Pin }), size: 13.0 }, 22.0, .Pin(e.path.clone()))
+                    icon_button(mut v, "trash", "Delete note", nako.ui.Icon { image: s.icons.of(.Trash), size: 13.0 }, 22.0, .Trash(e.path.clone()))
                 }
             }
         }
@@ -188,7 +178,7 @@ priv fn draw_search(s: State, mut v: ui.View<Msg>) {
     }
 }
 
-pub fn menu_id() -> ui.Id { ui.Id.root().child("root").child("menu").child("panel").child("query") }
+pub fn menu_id() -> ui.Id { ui.Id.root().child("root").child("menu").child("panel").child("query").child("typed") }
 
 priv fn draw_menu(s: State, mut v: ui.View<Msg>) {
     let is_lang = s.menu.kind is .Languages { .. }
@@ -208,17 +198,14 @@ priv fn draw_menu(s: State, mut v: ui.View<Msg>) {
         let look = ui.Style { overlay: true, blocks_input: false, bg: .Some(ink(if is_lang { 0x171923 } else { 0x08080b })), radius: 12.0, border_w: 1.0, border: .Some(ink(WHITE, 0.12)), shadow_blur: 36.0, shadow_dy: 14.0, shadow_alpha: 0.55, clip_children: true }
         v.col("panel", ui.Box { w: .Fixed(w), h: .Fixed(h), pad: ui.Insets.all(6.0), style: v.style(look) }) { mut v =>
             if is_lang {
-                let fill = ink(0x0f1017)
-                let box = v.style(ui.Style { bg: .Some(fill), hover_bg: .Some(fill), pressed_bg: .Some(fill), border_w: 1.0, border: .Some(ink(WHITE, 0.12)), pressed_border: .Some(ink(PINK, 0.6)), color: .Some(ink(TEXT)), radius: 8.0, font: ui.Font.sized(13.0, SANS), pad: ui.Insets.xy(9.0, 0.0) })
-                v.field("query", "Search languages", s.menu.query, ui.FieldSpec { h: .Fixed(28.0), style: box }, { move text => Msg.Edit(.MenuQuery(move text)) })
+                field(mut v, "query", "Search languages", s.menu.query) { move text => Msg.Edit(.MenuQuery(move text)) }
                 v.on_key(.Down, ui.Mods {}, .Edit(.MenuStep(true)))
                 v.on_key(.Up, ui.Mods {}, .Edit(.MenuStep(false)))
                 v.on_key(.Enter, ui.Mods {}, .Edit(.MenuTake(.None)))
                 v.spacer("gap", .Fill, .Fixed(6.0))
             }
             for i in first..std.num.min(first + shown, s.menu.rows.len()) {
-                let row = v.style(ui.Style { bg: .Some(if i == s.menu.picked { ink(PINK, 0.28) } else { ui.Color.clear() }), hover_bg: .Some(ink(PINK, 0.18)), color: .Some(ink(TEXT)), radius: 6.0, font: ui.Font.sized(12.5, SANS), pad: ui.Insets.xy(8.0, 0.0) })
-                v.row_ix(i, ui.Box { h: .Fixed(ROW_H), align: .Center }) { mut v => v.button_box("row", s.menu.rows[i].label, .Fill, .Fixed(27.0), row, .Edit(.MenuTake(.Some(i)))) }
+                v.row_ix(i, ui.Box { h: .Fixed(ROW_H), align: .Center }) { mut v => list_row(mut v, "row", s.menu.rows[i].label, 27.0, 12.5, i == s.menu.picked, .Edit(.MenuTake(.Some(i)))) }
             }
         }
         v.on_input { move e => if e.kind is .Wheel { dy, .. } { .Send(.Edit(.MenuStep(dy > 0.0))) } else { .Pass } }
