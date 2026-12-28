@@ -121,9 +121,29 @@ pub fn tint_rgb(tint: str) -> u32 {
 
 priv fn label(mut v: ui.View<Msg>, key: str, text: str, size: f32, rgb: u32, face: u8 = SANS) { v.text(key, text, v.style(ui.Style { color: .Some(ink(rgb)), font: ui.Font.sized(size, face) })) }
 
-priv fn well(mut v: ui.View<Msg>) -> ui.StyleId {
-    let fill = ink(0x17171b)
-    v.style(ui.Style { bg: .Some(fill), hover_bg: .Some(fill), pressed_bg: .Some(fill), border_w: 1.0, border: .Some(ink(WHITE, 0.11)), pressed_border: .Some(ink(PINK)), color: .Some(ink(TEXT)), radius: 7.0, font: ui.Font.sized(13.0, SANS), pad: ui.Insets.xy(10.0, 0.0) })
+/// The box things are typed in, and the surface buttons share.
+fn field_look() -> nako.ui.EntryLook {
+    nako.ui.EntryLook { h: 27.0, look: ui.Style { bg: .Some(ink(0x17171b)), border_w: 1.0, border: .Some(ink(WHITE, 0.11)), pressed_border: .Some(ink(PINK)), color: .Some(ink(TEXT)), radius: 7.0, font: ui.Font.sized(13.0, SANS), pad: ui.Insets.xy(10.0, 0.0) }, hint: .Some(ink(FAINT)) }
+}
+
+fn field(mut v: ui.View<Msg>, key: str, label: str, text: str, send: |move str| -> Msg, w: ui.Sizing = .Fill, secret: bool = false) {
+    nako.ui.text_entry(mut v, key, label, label, text, field_look(), { move next => send(move next) }, w, nako.ui.Icon {}, secret)
+}
+
+fn button(mut v: ui.View<Msg>, key: str, name: str, w: f32, move msg: Msg) {
+    let look = ui.Style { bg: .Some(ink(0x17171b)), hover_bg: .Some(ink(0x222228)), pressed_bg: .Some(ink(0x2a2a31)), border_w: 1.0, border: .Some(ink(WHITE, 0.11)), color: .Some(ink(TEXT)), radius: 7.0, font: ui.Font.sized(13.0, SANS) }
+    nako.ui.action(mut v, key, name, 27.0, look, true, move msg, nako.ui.Icon {}, 0.0, .Fixed(w))
+}
+
+/// A line icon with no fill until the pointer is on it.
+fn icon_button(mut v: ui.View<Msg>, key: str, label: str, icon: nako.ui.Icon, size: f32, move msg: Msg) {
+    nako.ui.icon_action(mut v, key, label, icon, ui.Style { hover_bg: .Some(ink(WHITE, 0.08)), pressed_bg: .Some(ink(WHITE, 0.14)), radius: 6.0 }, move msg, size)
+}
+
+/// One line of a list to choose from.
+fn list_row(mut v: ui.View<Msg>, key: str, label: str, h: f32, size: f32, is_on: bool, move msg: Msg, fill: Option<ui.Color> = .None) {
+    let look = ui.Style { bg: .Some(fill ?? if is_on { ink(PINK, 0.28) } else { ui.Color.clear() }), hover_bg: .Some(ink(PINK, 0.18)), radius: 6.0, pad: ui.Insets.xy(8.0, 0.0) }
+    nako.ui.press(mut v, key, label, ui.Box { h: .Fixed(h), align: .Center }, look, true, move msg, { mut v => v.text_box("text", label, .Fill, .Fixed(size * 1.5), v.style(ui.Style { color: .Some(ink(TEXT)), font: ui.Font.sized(size, SANS) })) }, nako.ui.chosen(is_on))
 }
 
 priv fn rule(mut v: ui.View<Msg>, key: str) { v.rect(key, ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(ink(WHITE, 0.07)) }) }) }
@@ -137,25 +157,25 @@ priv fn slide(mut v: ui.View<Msg>, key: str, name: str, value: str, w: f32, part
     nako.ui.slider(mut v, key, name, w, part, nako.ui.Slider { track: .Some(ink(WHITE, 0.18)), fill: .Some(ink(PINK)), knob: .Some(ink(PINK)), edge: .Some(ink(PINK)) }, { p, _done => send(p) })
 }
 
-priv fn draw_sync(s: State, mut v: ui.View<Msg>, box: ui.StyleId) {
+priv fn draw_sync(s: State, mut v: ui.View<Msg>) {
     label(mut v, "server-name", "SERVER URL", 10.0, MUTED, SANS_BOLD)
-    v.field("server", "Server URL", s.settings.server, ui.FieldSpec { h: .Fixed(27.0), style: box }, { move text => Msg.Set(.Server(move text)) })
+    field(mut v, "server", "Server URL", s.settings.server, { move text => Msg.Set(.Server(move text)) })
     v.on_key(.Enter, ui.Mods {}, .Set(.TakeServer))
     label(mut v, "device-name", "DEVICE NAME", 10.0, MUTED, SANS_BOLD)
-    v.field("device", "Device name", s.settings.device, ui.FieldSpec { h: .Fixed(27.0), style: box }, { move text => Msg.Set(.Device(move text)) })
+    field(mut v, "device", "Device name", s.settings.device, { move text => Msg.Set(.Device(move text)) })
     v.on_key(.Enter, ui.Mods {}, .Set(.TakeName))
     let is_in = s.config.sync_token.len() > 0
     let words = if s.sync.pairing is .Some(p) { "Approve ${p.code}" } else if !is_in { "Passkey sign-in" } else if s.sync.trouble.len() > 0 { "Sync error" } else { "Connected" }
     row(mut v, "sync-row", words) { mut v =>
         if s.sync.pairing is .Some(_) {
-            v.button_box("open", "Open", .Fixed(56.0), .Fixed(27.0), box, .Set(.OpenPairing))
+            button(mut v, "open", "Open", 56.0, .Set(.OpenPairing))
             v.spacer("space", .Fixed(6.0), .Fixed(1.0))
-            v.button_box("cancel", "Cancel", .Fixed(64.0), .Fixed(27.0), box, .Set(.StopPairing))
+            button(mut v, "cancel", "Cancel", 64.0, .Set(.StopPairing))
         } else if is_in {
-            v.button_box("sync", if s.sync.step is .Rest { "Sync" } else { "Syncing…" }, .Fixed(74.0), .Fixed(27.0), box, .Set(.SyncNow))
+            button(mut v, "sync", if s.sync.step is .Rest { "Sync" } else { "Syncing…" }, 74.0, .Set(.SyncNow))
             v.spacer("space", .Fixed(6.0), .Fixed(1.0))
-            v.button_box("out", "Sign out", .Fixed(76.0), .Fixed(27.0), box, .Set(.SignOut))
-        } else { v.button_box("in", if s.sync.is_starting { "Connecting…" } else { "Sign in" }, .Fixed(94.0), .Fixed(27.0), box, .Set(.SignIn)) }
+            button(mut v, "out", "Sign out", 76.0, .Set(.SignOut))
+        } else { button(mut v, "in", if s.sync.is_starting { "Connecting…" } else { "Sign in" }, 94.0, .Set(.SignIn)) }
     }
     if s.sync.trouble.len() > 0 { label(mut v, "trouble", s.sync.trouble, 12.0, BRIGHT) }
 }
@@ -168,14 +188,12 @@ pub fn draw_settings(s: State, mut v: ui.View<Msg>) {
     let w = s.w - 32.0
     v.scroll("settings", ui.Box { h: .Fixed(s.view_h()), gap: 12.0, pad: ui.Insets.all(16.0) }) { mut v =>
         row(mut v, "head", "Settings") { mut v =>
-            v.button_box("close", "×", .Fixed(26.0), .Fixed(26.0), v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(ink(WHITE, 0.08)), color: .Some(ink(MUTED)), radius: 6.0, font: ui.Font.aligned(15.0, SANS, .Center) }), .Settings)
-            v.describe(0, "Close settings")
+            icon_button(mut v, "close", "Close settings", nako.ui.Icon { path: "M18 6 6 18M6 6l12 12", ink: .Some(ink(MUTED)), size: 14.0 }, 26.0, .Settings)
         }
-        let box = well(mut v)
         if !s.is_phone && !s.tab.is_on {
             rule(mut v, "r0")
             label(mut v, "folder-name", "NOTES FOLDER", 10.0, MUTED, SANS_BOLD)
-            v.field("folder", "Notes folder", s.settings.folder, ui.FieldSpec { h: .Fixed(27.0), style: box }, { move text => Msg.Set(.Folder(move text)) })
+            field(mut v, "folder", "Notes folder", s.settings.folder, { move text => Msg.Set(.Folder(move text)) })
             if s.settings.offers.len() > 0 {
                 v.on_key(.Down, ui.Mods {}, .Set(.Step(true)))
                 v.on_key(.Up, ui.Mods {}, .Set(.Step(false)))
@@ -185,8 +203,7 @@ pub fn draw_settings(s: State, mut v: ui.View<Msg>) {
             if s.settings.offers.len() > 0 {
                 v.col("offers", ui.Box { pad: ui.Insets.all(4.0), style: v.style(ui.Style { bg: .Some(ink(0x0e0e12)), border_w: 1.0, border: .Some(ink(WHITE, 0.11)), radius: 8.0 }) }) { mut v =>
                     for i in 0..std.num.min(s.settings.offers.len(), 8) {
-                        let look = v.style(ui.Style { bg: .Some(if i == s.settings.offer { ink(PINK, 0.28) } else { ui.Color.clear() }), hover_bg: .Some(ink(PINK, 0.18)), color: .Some(ink(TEXT)), radius: 6.0, font: ui.Font.sized(12.0, SANS), pad: ui.Insets.xy(8.0, 0.0) })
-                        v.row_ix(i, ui.Box { h: .Fixed(26.0) }) { mut v => v.button_box("offer", s.settings.offers[i].label, .Fill, .Fill, look, .Set(.Accept(i))) }
+                        v.row_ix(i, ui.Box { h: .Fixed(26.0) }) { mut v => list_row(mut v, "offer", s.settings.offers[i].label, 26.0, 12.0, i == s.settings.offer, .Set(.Accept(i))) }
                     }
                 }
             }
@@ -206,38 +223,33 @@ pub fn draw_settings(s: State, mut v: ui.View<Msg>) {
         }
         rule(mut v, "r2")
         row(mut v, "looks-row", "Appearance") { mut v =>
-            v.button_box("looks", if s.settings.shows_looks { "Hide" } else { "Show" }, .Fixed(56.0), .Fixed(27.0), box, .Set(.Looks))
+            button(mut v, "looks", if s.settings.shows_looks { "Hide" } else { "Show" }, 56.0, .Set(.Looks))
         }
         if s.settings.shows_looks {
             row(mut v, "tint-row", "Glass tint") { mut v =>
                 v.rect("swatch", ui.Box { w: .Fixed(26.0), h: .Fixed(26.0), style: v.style(ui.Style { bg: .Some(ink(tint_rgb(s.config.tint))), border_w: 1.0, border: .Some(ink(WHITE, 0.3)), radius: 6.0 }) })
                 v.spacer("space", .Fixed(8.0), .Fixed(1.0))
-                v.field("tint", "Glass tint", s.settings.tint, ui.FieldSpec { w: .Fixed(96.0), h: .Fixed(27.0), style: box }, { move text => Msg.Set(.Tint(move text)) })
+                field(mut v, "tint", "Glass tint", s.settings.tint, { move text => Msg.Set(.Tint(move text)) }, .Fixed(96.0))
             }
             slide(mut v, "opacity", "Glass opacity", "${std.f64.round(s.config.opacity * 100.0).to_u64()}%", w, ((s.config.opacity - 0.12) / 0.84).to_f32(), { p => Msg.Set(.Opacity(p)) })
             slide(mut v, "blur", "Glass blur", "${s.config.blur.to_u64()}px", w, (s.config.blur / 40.0).to_f32(), { p => Msg.Set(.Blur(p)) })
         }
         rule(mut v, "r3")
-        if s.tab.is_on { draw_devices(s, mut v, box); return }
+        if s.tab.is_on { draw_devices(s, mut v); return }
         row(mut v, "sync-head", if s.config.sync_token.len() == 0 { "Sync" } else if s.sync.is_linked { "Sync (live)" } else { "Sync (on)" }) { mut v =>
-            v.button_box("sync-fold", if s.settings.shows_sync { "Hide" } else { "Show" }, .Fixed(56.0), .Fixed(27.0), box, .Set(.SyncFold))
+            button(mut v, "sync-fold", if s.settings.shows_sync { "Hide" } else { "Show" }, 56.0, .Set(.SyncFold))
         }
-        if s.settings.shows_sync { draw_sync(s, mut v, box) }
+        if s.settings.shows_sync { draw_sync(s, mut v) }
         if !s.is_phone {
             rule(mut v, "r4")
-            row(mut v, "login-row", "Launch at login") { mut v =>
-                let on = s.settings.at_login
-                v.row("login", ui.Box { w: .Fixed(36.0), h: .Fixed(20.0), align: .Center, justify: if on { .End } else { .Start }, pad: ui.Insets.all(3.0), style: v.style(ui.Style { bg: .Some(if on { ink(PINK) } else { ink(WHITE, 0.18) }), radius: 10.0 }) }) { mut v =>
-                    v.on_click(.Set(.Login))
-                    v.describe(0, "Launch at login")
-                    v.describe_switch(on)
-                    v.rect("knob", ui.Box { w: .Fixed(14.0), h: .Fixed(14.0), style: v.style(ui.Style { bg: .Some(ink(WHITE)), radius: 7.0 }) })
-                }
-            }
+            let on = s.settings.at_login
+            let track = ui.Style { bg: .Some(if on { ink(PINK) } else { ink(WHITE, 0.18) }), radius: 10.0, pad: ui.Insets.all(3.0) }
+            let look = nako.ui.SwitchLook { size: ui.Size { w: 36.0, h: 20.0 }, knob: ui.Size { w: 14.0, h: 14.0 }, ink: .Some(ink(WHITE)), look: track }
+            nako.ui.switch_row(mut v, "login", "Launch at login", 30.0, on, look, ui.Style { radius: 6.0, color: .Some(ink(TEXT)), font: ui.Font.sized(13.0, SANS_BOLD) }, true, .Set(.Login))
         }
         rule(mut v, "r5")
         row(mut v, "updates-row", "Updates v${nanotes.core.VERSION}") { mut v =>
-            if s.updates { v.button_box("update", update_label(s.update), .Fixed(110.0), .Fixed(27.0), box, .Set(.Update)) } else { v.button_box("releases", "Releases", .Fixed(80.0), .Fixed(27.0), box, .Set(.Releases)) }
+            if s.updates { button(mut v, "update", update_label(s.update), 110.0, .Set(.Update)) } else { button(mut v, "releases", "Releases", 80.0, .Set(.Releases)) }
         }
         if s.update is .Failed(why) { label(mut v, "update-trouble", why, 12.0, BRIGHT) }
     }
