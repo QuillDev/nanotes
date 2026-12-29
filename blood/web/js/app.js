@@ -1,7 +1,7 @@
 // Starts the app in the page the sync server sends, and carries its requests, live connection and pictures.
 import { createWindow } from '../../build/web/native.js'
 import { createAccount } from './account.js'
-import { formatTrap } from '../../nako-native/ui/kit/web/js/trap.js'
+import { formatTrap } from '../../build/web/trap.js'
 
 const KEEP = 'nanotes:settings', NAME = 'nanotes:clientName', FONTS = ['Inter-Regular', 'Inter-Medium', 'Inter-SemiBold', 'Inter-Oblique']
 const MOST_W = 1600, MOST_H = 720
