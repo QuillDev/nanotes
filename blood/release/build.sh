@@ -44,7 +44,7 @@ Maintainer: QuillDev
 Section: utils
 Priority: optional
 Homepage: https://github.com/QuillDev/nanotes
-Depends: libc6 (>= 2.38), libwayland-client0, libxkbcommon0, libxcb1, libharfbuzz0b, libfontconfig1, libfreetype6, libssl3t64 | libssl3, xdg-utils, libglib2.0-bin
+Depends: libc6 (>= 2.38), libwayland-client0, libxkbcommon0, libxcb1, libharfbuzz0b, libfontconfig1, libfreetype6, xdg-utils, libglib2.0-bin
 Description: A floating Markdown scratchpad backed by local files
 EOF
 printf '#!/bin/sh\nset -e\nln -sf /opt/NaNotes/nanotes /usr/bin/nanotes\n' >"$d/DEBIAN/postinst"
@@ -71,7 +71,6 @@ install -m755 blood/macos/codesign.sh "$work/sign/codesign"
 install -m755 blood/macos/cc.sh "$work/cc"
 for arch in arm64 x86_64; do
   name=aarch64; if [[ $arch == x86_64 ]]; then name=x64; fi
-  MAC_OPENSSL=$(bash blood/macos/openssl.sh "$arch"); export MAC_OPENSSL
   c=$work/$name/NaNotes.app/Contents
   mkdir -p "$c"/{MacOS,Resources}
   (cd blood && SDKROOT=$MAC_SDK BLOOD_CC=$work/cc bwrap --dev-bind / / --overlay-src /usr/bin --overlay-src "$work/sign" --ro-overlay /usr/bin \
@@ -79,7 +78,6 @@ for arch in arm64 x86_64; do
   if llvm-otool -L "$c/MacOS/NaNotes" | tail -n +2 | grep -vE '^\s+(/System/|/usr/lib/)'; then echo "unbundled library" >&2; exit 1; fi
   cp -r blood/desktop/fonts "$c/Resources/fonts"
   cp desktop/icons/icon.icns "$c/Resources/"
-  cp "$MAC_OPENSSL/LICENSE.txt" "$c/Resources/OpenSSL-LICENSE.txt"
   sed "s/@VERSION@/$v/" blood/macos/Info.plist >"$c/Info.plist"
   rcodesign sign "$work/$name/NaNotes.app"
   chmod -R u+rwX,go+rX "$work/$name/NaNotes.app"

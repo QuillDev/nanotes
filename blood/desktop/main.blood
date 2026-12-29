@@ -189,7 +189,7 @@ pub fn State.save_soon(mut s: State) -> bool needs { std.sys.Fs } {
 }
 
 /// Runs the window beside the threads that read pictures and open links.
-priv fn serve(line: Line, own: Option<Install>) -> (u8, str) needs { nako_tls.C, ui.WindowHost, nako.native.Files, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks, http.Tls, http.HostLookup, nanotes.macos.Bundle, Phone } {
+priv fn serve(line: Line, own: Option<Install>) -> (u8, str) needs { ui.WindowHost, nako.native.Files, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks, http.Tls, http.HostLookup, nanotes.macos.Bundle, Phone } {
     let asks: std.sync.Channel<Ask> = std.sync.Channel.new(0)
     defer std.sync.Channel.release(move asks)
     let news: std.sync.Channel<Loaded> = std.sync.Channel.new(0)
@@ -229,7 +229,7 @@ priv fn serve(line: Line, own: Option<Install>) -> (u8, str) needs { nako_tls.C,
 }
 
 /// `--toggle` shows or hides the running copy, or starts one. Without it a second start only shows it.
-pub fn start() -> u8 needs { nako_tls.C, std.sys.ProcSys, ui.WindowHost, nako.native.Files, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.Unix, std.tasks.Tasks, http.Tls, http.HostLookup, nanotes.macos.Bundle, Phone } {
+pub fn start() -> u8 needs { std.sys.ProcSys, ui.WindowHost, nako.native.Files, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.Unix, std.tasks.Tasks, http.Tls, http.HostLookup, nanotes.macos.Bundle, Phone } {
     let folder = config_folder()
     let opened = try Line.open(folder)
     match move opened {
@@ -245,7 +245,10 @@ pub fn start() -> u8 needs { nako_tls.C, std.sys.ProcSys, ui.WindowHost, nako.na
     }
 }
 
-pub fn main() -> u8 { provide { std.Unsafe } { provide { std.sys.Host, http.DnsLookup, std.tasks.PoolTasks, nako.native.Host, nanotes.macos.Bundle, std.sys.ProcSys, nako_tls.Native, nako_tls.C.Live(nako_tls.contexts(false)) } { provide { Phone.Absent } {
-    // Windows checks certificates against its own store.
-    if std.os.target() is .Windows { provide { http.tls.Live } { start() } } else { provide { nako_tls.OpenSsl("") } { start() } }
-} } } }
+pub fn main() -> u8 {
+    provide { std.Unsafe } {
+        provide { std.sys.Host, http.DnsLookup, std.tasks.PoolTasks, nako.native.Host, nanotes.macos.Bundle, std.sys.ProcSys } {
+            provide { Phone.Absent, http.tls.Live } { start() }
+        }
+    }
+}
