@@ -48,6 +48,16 @@ Lock {
       path: "pkg/image"
     }
     LockedDep {
+      name: "nako.text"
+      url: "https://github.com/QuillDev/nako-text.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.1.0"
+      commit: "028b6d27021a10475016ea4400d118bdb4f53dff"
+      hash: "blake3:79aff8254603757202afcab8fa31fcde2dc88d69ed4934d7311f3dba808a80be"
+      allow_ffi: true
+      allow_callbacks: ["nako_text_draw", "nako_text_place"]
+    }
+    LockedDep {
       name: "schedule"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"

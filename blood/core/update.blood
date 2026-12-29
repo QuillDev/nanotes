@@ -1,35 +1,4 @@
-/// Which release is newer, and which of its files is for this system.
 namespace nanotes.core
 
 /// The version in package.json, which the release build compares.
 pub const VERSION: str = "0.5.2"
-
-pub struct Release { pub version: str, pub url: str, pub signature: str }
-
-priv fn version_parts(text: str) -> Option<Vec<u64>> {
-    let out: Vec<u64> = []
-    for part in text.split(".") {
-        if part.len() == 0 || part.len() > 9 { return .None }
-        let n: u64 = 0
-        for i in 0..part.len() { let c = part.byte(i); if c < '0' || c > '9' { return .None }; n = n * 10 + (c - '0').to_u64() }
-        out.push(n)
-    }
-    if out.len() == 3 { .Some(out) } else { .None }
-}
-
-/// The release in `latest.json` for `system`, when it is newer than `now`.
-pub fn newer_release(json: str, system: str, now: str) -> Option<Release> {
-    let c = std.json.Cursor.new(json)
-    let version = text_in(c, "version")
-    let (there, here) = (version_parts(version)?, version_parts(now)?)
-    let i: u64 = 0
-    while i < 2 && there[i] == here[i] { i += 1 }
-    if there[i] <= here[i] { return .None }
-    let all = ((try c.opt_field("platforms")).ok() ?? .None)?
-    let one = ((try all.opt_field(system)).ok() ?? .None)?
-    let out = Release { version, url: text_in(one, "url"), signature: text_in(one, "signature") }
-    if out.url.len() > 0 && out.signature.len() > 0 { .Some(out) } else { .None }
-}
-
-/// The list isn't signed, so the signed name has to be the file expected for this version. That stops an old one passing as new.
-pub fn is_signed_for(note: str, file: str) -> bool { note.split("\t").contains("file:$file") }

@@ -2,7 +2,7 @@
 Workspace {
     members: [
         "core", "desktop", "macos", "windows", "android", "web",
-        "nako-native/native", "nako-native/desktop", "nako-native/platform", "nako-native/tls", "nako-native/linux-host", "nako-native/mac-host", "nako-native/android-host", "nako-native/android-view",
+        "nako-native/native", "nako-native/desktop", "nako-native/platform", "nako-native/tls", "nako-native/update", "nako-native/linux-host", "nako-native/mac-host", "nako-native/android-host", "nako-native/android-view",
         "nako-native/ui/kit/*", "nako-native/ui/ui",
         "nako-native/window/host", "nako-native/window/android", "nako-native/window/android_vulkan", "nako-native/renderer/gfx", "nako-native/renderer/paint",
         "nako-native/renderer/presenter", "nako-native/renderer/recovery", "nako-native/renderer/vulkan", "nako-native/renderer/metal", "nako-native/renderer/metal_frame"

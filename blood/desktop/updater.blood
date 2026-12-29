@@ -53,71 +53,61 @@ priv fn file_for(own: Install, version: str) -> str {
     }
 }
 
-priv fn look(own: Install) -> Option<Option<nanotes.core.Release>> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, http.Tls, http.HostLookup } {
-    let body = std.text.from_utf8_lossy(fetch(own.list, 30_000)?)
-    .Some(nanotes.core.newer_release(body, own.system, nanotes.core.VERSION))
+priv fn feed(own: Install) -> nako.update.Feed {
+    nako.update.Feed {
+        url: own.list.clone(), system: own.system.clone(), current: nanotes.core.VERSION.clone(),
+        numeric: true, list_limit: MOST_BYTES, list_ms: 30_000, hops: MOST_HOPS
+    }
 }
 
-/// Unpacks a `.tar.gz` and swaps what is in it with the app. The old one comes back if that fails.
-priv fn swap(own: Install, archive: str) -> bool needs { std.sys.Fs, std.sys.Process } {
-    let unpack = std.sys.Command { args: ["-xzf", archive.clone(), "-C", own.work.clone()], ..std.sys.command("tar") }
-    let done: bool = try { let _ = std.sys.Process.run(unpack)?; true } catch { _ => false }
-    if !done { return false }
-    let fresh = std.path.join(own.work, if std.os.target() is .MacOs { "NaNotes.app" } else { "nanotes" })
-    let old = std.path.join(own.work, "old")
-    if (try std.sys.Fs.rename(own.app, old)).is_err() { return false }
-    if (try std.sys.Fs.rename(fresh, own.app)).is_ok() { return true }
-    let _ = try std.sys.Fs.rename(old, own.app)
-    false
-}
-
-priv fn install(own: Install, r: nanotes.core.Release) -> Update needs { nako_tls.C, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, http.Tls, http.HostLookup } {
+priv fn install(own: Install, r: nako.update.Release) -> Update needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, http.Tls, http.HostLookup } {
     if !r.url.starts_with("https://") && !own.is_test { return .Failed("The update's address isn't allowed") }
-    let bytes = fetch(r.url, DOWNLOAD_MS) ?? return .Failed("Couldn't download the update")
     let name = file_for(own, r.version)
-    // Nothing reads the file before its signature is checked.
-    let note = nako_tls.signed_note(bytes.view_of(), r.signature, own.key) ?? return .Failed("The update isn't signed by nanotes")
-    if !nanotes.core.is_signed_for(note, name) { return .Failed("The update was signed for another version") }
+    let bytes = match move (try nako.update.download(feed(own), r, own.key, .File(name.clone()), MOST_BYTES, DOWNLOAD_MS)) {
+        .Ok(data) => data,
+        .Err(.Unsigned) => return .Failed("The update isn't signed by nanotes"),
+        .Err(.WrongFile) | .Err(.WrongVersion) => return .Failed("The update was signed for another version"),
+        .Err(.Address) => return .Failed("The update's address isn't allowed"),
+        .Err(_) => return .Failed("Couldn't download the update"),
+    }
     let _ = try std.sys.Fs.remove_tree(own.work)
-    let path = std.path.join(own.work, name)
-    let saved: bool = try { std.sys.Fs.make_dir_all(own.work)?; std.sys.Fs.write_atomic(path, bytes.view_of())?; true } catch { _ => false }
-    if !saved { return .Failed("Can't write to ${own.work}") }
-    if own.app.len() > 0 && !swap(own, path) { return .Failed("Couldn't put the update in place") }
+    let path = nako.update.stage(own.work, name, bytes) ?? return .Failed("Can't write to ${own.work}")
+    if !own.app.is_empty() {
+        let folder = if std.os.target() is .MacOs { "NaNotes.app" } else { "nanotes" }
+        nako.update.swap_archive(path, folder, own.app) ?? return .Failed("Couldn't put the update in place")
+    }
     .Ready(path)
 }
 
 /// Looks for updates now and then, and does what `asks` says until it closes.
-pub fn answer_updates(install_here: Option<Install>, asks: std.sync.Channel<UpdateAsk>, news: std.sync.Channel<Update>) needs { nako_tls.C, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, http.Tls, http.HostLookup } {
+pub fn answer_updates(install_here: Option<Install>, asks: std.sync.Channel<UpdateAsk>, news: std.sync.Channel<Update>) needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, http.Tls, http.HostLookup } {
     let .Some(own) = install_here else { return }
     // What the last update left behind.
     let _ = try std.sys.Fs.remove_tree(own.work)
-    let found: Option<nanotes.core.Release> = .None
+    let found: Option<nako.update.Release> = .None
     let wait = FIRST_CHECK_NS
     loop {
         let ask: Option<UpdateAsk> = match asks.recv_timeout(wait) { .Ok(a) => .Some(a), .Err(why) => if why is .Closed { return } else { .None } }
         wait = CHECK_EVERY_NS
         if ask is .Some(.Install) && found is .Some(r) { let _ = news.send(.Loading); let _ = news.send(install(own, r)); continue }
         if ask is .Some(_) { let _ = news.send(.Checking) }
-        match look(own) {
-            .Some(.Some(r)) => { let _ = news.send(.Found(r.version.clone())); found = .Some(r.clone()) },
-            .Some(.None) => if ask is .Some(_) { let _ = news.send(.Latest) },
+        match try nako.update.latest(feed(own)) {
+            .Ok(.Some(r)) => { let _ = news.send(.Found(r.version.clone())); found = .Some(r.clone()) },
+            .Ok(.None) => if ask is .Some(_) { let _ = news.send(.Latest) },
             // A check nobody asked for keeps quiet.
-            .None => if ask is .Some(_) { let _ = news.send(.Failed("Can't reach the update server")) },
+            .Err(_) => if ask is .Some(_) { let _ = news.send(.Failed("Can't reach the update server")) },
         }
     }
 }
 
 /// Starts the new version once this one's window and lock are gone.
-pub fn relaunch(own: Install, path: str) -> u8 needs { std.sys.Env, std.sys.Process, std.sys.ProcSys } {
+pub fn relaunch(own: Install, path: str) -> u8 needs { nako.native.Files, std.sys.Env, std.sys.Process, std.sys.ProcSys } {
     if std.os.target() is .Linux {
-        let exe = std.path.join(own.app, "nanotes")
-        let _ = try std.sys.exec_replace(exe, [exe.clone()], std.sys.Env.snapshot())
-        return 1
+        return nako.update.restart_program(std.path.join(own.app, "nanotes"))
     }
     let command = if std.os.target() is .MacOs { std.sys.Command { args: ["-n", own.app.clone()], ..std.sys.command("/usr/bin/open") } } else {
         // The installer ends this program and then starts the new one, so this call doesn't return.
         std.sys.Command { args: ["/S", "--force-run"], ..std.sys.command(path.replace("/", "\\")) }
     }
-    let done: bool = try { let _ = std.sys.Process.run(command)?; true } catch { _ => false }
-    if done { 0 } else { 1 }
+    nako.update.launch(command)
 }
