@@ -35,6 +35,7 @@ test "marks around headings, emphasis and links are hidden" {
     assert shown("see [the site](https://a.test/x_y_z).") == "see the site."
     assert shown("2 * 3 * 4 and snake **") == "2 * 3 * 4 and snake **"
     assert shown("#hashtag") == "#hashtag"
+    assert shown("run `a *b* c` now") == "run a *b* c now"
 }
 
 test "an address in a sentence links without the full stop" {

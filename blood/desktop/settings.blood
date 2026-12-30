@@ -1,7 +1,7 @@
 /// The settings, over the note.
 namespace nanotes.desktop
 
-pub enum Setting { Folder(str), Accept(u64), Step(bool), Commit, Record, Pressed { key: ui.KeyIn, mods: ui.Mods }, Looks, Tint(str), Opacity(f32), Blur(f32), Login, SyncFold, Server(str), TakeServer, Device(str), TakeName, SignIn, SignOut, StopPairing, OpenPairing, SyncNow, Releases, Update }
+pub enum Setting { Folder(str), Accept(u64), Step(bool), Commit, Record, Pressed { key: ui.KeyIn, mods: ui.Mods }, Looks, Picker, Tint(str), TintDown { x: f32, y: f32, w: f32 }, TintMove { x: f32, y: f32 }, TintUp, Opacity(f32), Blur(f32), Login, SyncFold, Server(str), TakeServer, Device(str), TakeName, SignIn, SignOut, StopPairing, OpenPairing, SyncNow, Releases, Update }
 
 pub struct Settings {
     pub is_open: bool = false
@@ -11,7 +11,8 @@ pub struct Settings {
     pub offer: u64 = 0
     pub is_recording: bool = false
     pub shows_looks: bool = false
-    pub tint: str = ""
+    pub shows_picker: bool = false
+    pub picker: nako.ui.ColorPicker = nako.ui.ColorPicker {}
     pub at_login: bool = false
     pub shows_sync: bool = false
     pub server: str = ""
@@ -39,7 +40,7 @@ priv fn code_of(key: ui.KeyIn) -> Option<str> {
 
 pub fn State.open_settings(mut s: State) needs { std.sys.Env, std.sys.Fs } {
     s.save()
-    s.settings = Settings { is_open: true, folder: s.config.notes_dir.clone(), tint: s.config.tint.clone(), at_login: starts_at_login(), shows_looks: s.settings.shows_looks, shows_sync: s.settings.shows_sync, server: s.config.sync_url.clone(), device: s.config.device_name.clone() }
+    s.settings = Settings { is_open: true, folder: s.config.notes_dir.clone(), picker: nako.ui.ColorPicker.new(tint_rgb(s.config.tint)), at_login: starts_at_login(), shows_looks: s.settings.shows_looks, shows_sync: s.settings.shows_sync, server: s.config.sync_url.clone(), device: s.config.device_name.clone() }
 }
 
 /// Moves to the typed folder, unless the note on show couldn't be saved.
@@ -105,11 +106,29 @@ pub fn State.set(mut s: State, move what: Setting) needs { std.sys.Env, std.sys.
         .Releases => s.asks.push(.Open("https://github.com/QuillDev/nanotes/releases/latest")),
         .Update => match s.update { .Checking | .Loading | .Ready(_) => (), .Found(_) => { s.update = .Loading; s.update_asks.push(.Install) }, _ => { s.update = .Checking; s.update_asks.push(.Check) } },
         .Looks => s.settings.shows_looks = !s.settings.shows_looks,
-        .Tint(text) => { s.settings.tint = text.clone(); if nanotes.core.is_color(text) { s.config.tint = text.clone() } },
+        .Picker => s.settings.shows_picker = !s.settings.shows_picker,
+        .Tint(text) => { s.settings.picker.write(text); s.take_tint() },
+        .TintDown { x, y, w } => { let _ = tint_paper(w, mut s.settings.picker); if s.settings.picker.down(x, y) { s.take_tint() } },
+        .TintMove { x, y } => if s.settings.picker.move_to(x, y) { s.take_tint() },
+        .TintUp => s.settings.picker.up(),
         .Opacity(part) => s.config.opacity = std.f64.round((0.12 + part.to_f64() * 0.84) * 100.0) / 100.0,
         .Blur(part) => s.config.blur = std.f64.round(part.to_f64() * 40.0),
         .Login => { let on = !s.settings.at_login; if start_at_login(on) { s.settings.at_login = on } else { s.problem = "Can't change launch at login" } },
     }
+}
+
+priv fn State.take_tint(mut s: State) { if s.settings.picker.rgb() is .Some(rgb) { s.config.tint = nako.ui.color_hex(rgb) } }
+
+priv const PICKER_H: f32 = 200.0
+
+/// The shared color picker, `w` wide. It also tells the picker where its parts are.
+priv fn tint_paper(w: f32, mut c: nako.ui.ColorPicker) -> nako.ui.Paper<Msg> {
+    let at = nako.ui.spot(0.0, 0.0, w, PICKER_H)
+    let draft = nako.ui.Draft { key: "tint", label: "Glass tint", text: "", was: "", problem: "" }
+    let p = nako.ui.Paper<Msg> { theme: nako.ui.Theme.dark().with_accent(PINK), draft: .Some(draft) }
+    p.open(at)
+    p.color_picker(at, "tint", mut c)
+    p
 }
 
 /// `#rrggbb`, already checked.
@@ -150,6 +169,45 @@ priv fn rule(mut v: ui.View<Msg>, key: str) { v.rect(key, ui.Box { h: .Fixed(1.0
 
 priv fn row(mut v: ui.View<Msg>, key: str, name: str, body: |mut ui.View<Msg>| -> ()) {
     v.row(key, ui.Box { h: .Fixed(30.0), align: .Center }) { mut v => label(mut v, "name", name, 13.0, TEXT, SANS_BOLD); v.spacer("gap", .Fill, .Fixed(1.0)); body(mut v) }
+}
+
+/// A line that opens and closes what is under it. All of it takes the press.
+priv fn fold(mut v: ui.View<Msg>, key: str, name: str, is_open: bool, move msg: Msg, body: |mut ui.View<Msg>| -> ()) {
+    let turn = v.spring("$key-turn", if is_open { 1.0 } else { 0.0 }, ui.motion.SWIFT)
+    nako.ui.press(mut v, key, name, ui.Box { h: .Fixed(30.0), align: .Center }, ui.Style { radius: 6.0 }, true, move msg, { mut v =>
+        label(mut v, "name", name, 13.0, TEXT, SANS_BOLD)
+        v.spacer("gap", .Fill, .Fixed(1.0))
+        // From pointing right to pointing down.
+        v.canvas_static("arrow", ui.Size { w: 16.0, h: 16.0 }) { mut c =>
+            let (sin, cos) = (std.f32.sin(turn * 1.5708), std.f32.cos(turn * 1.5708))
+            let line = ui.canvas.StrokeStyle { width: 1.6, ink: ink(MUTED), caps: ui.CAP_ROUND }
+            let tip = ui.canvas.Pt.new(8.0 + 2.0 * cos, 8.0 + 2.0 * sin)
+            c.line(ui.canvas.Pt.new(8.0 - 2.0 * cos + 4.0 * sin, 8.0 - 2.0 * sin - 4.0 * cos), tip, line)
+            c.line(tip, ui.canvas.Pt.new(8.0 - 2.0 * cos - 4.0 * sin, 8.0 - 2.0 * sin + 4.0 * cos), line)
+        }
+    }, if is_open { ui.EXPANDED } else { 0 })
+    if !is_open { return }
+    let shown = v.spring_from("$key-shown", 0.0, 1.0, ui.motion.SWIFT)
+    v.col("$key-body", ui.Box { gap: 12.0, style: v.style(ui.Style { opacity: shown }) }) { mut v => body(mut v) }
+}
+
+priv fn draw_tint(s: State, mut v: ui.View<Msg>, w: f32) {
+    row(mut v, "tint-row", "Glass tint") { mut v =>
+        label(mut v, "value", s.config.tint.upper(), 12.0, MUTED)
+        v.spacer("space", .Fixed(8.0), .Fixed(1.0))
+        let look = ui.Style { bg: .Some(ink(tint_rgb(s.config.tint))), border_w: 1.0, border: .Some(ink(WHITE, 0.3)), radius: 12.0 }
+        nako.ui.press(mut v, "swatch", "Pick glass tint", ui.Box { w: .Fixed(44.0), h: .Fixed(24.0) }, look, true, .Set(.Picker), { mut _v => () }, if s.settings.shows_picker { ui.EXPANDED } else { 0 })
+    }
+    if !s.settings.shows_picker { return }
+    let own = s.settings.picker.clone()
+    let paper = tint_paper(w, mut own)
+    v.stack("picker", ui.Box { w: .Fixed(w), h: .Fixed(PICKER_H) }) { mut v => paper.show(mut v, { _key, text => Msg.Set(.Tint(text.clone())) }) }
+    v.on_input { move e => match e.kind {
+        .Down { button, .. } => { let hit = own.clone(); if button is .Left && hit.down(e.x, e.y) { .Send(.Set(.TintDown { x: e.x, y: e.y, w })) } else { .Pass } },
+        .Move => .Send(.Set(.TintMove { x: e.x, y: e.y })),
+        .Up { .. } | .Cancel => .Send(.Set(.TintUp)),
+        _ => .Pass,
+    } }
 }
 
 priv fn slide(mut v: ui.View<Msg>, key: str, name: str, value: str, w: f32, part: f32, send: f32 -> Msg) {
@@ -222,24 +280,14 @@ pub fn draw_settings(s: State, mut v: ui.View<Msg>) {
             }
         }
         rule(mut v, "r2")
-        row(mut v, "looks-row", "Appearance") { mut v =>
-            button(mut v, "looks", if s.settings.shows_looks { "Hide" } else { "Show" }, 56.0, .Set(.Looks))
-        }
-        if s.settings.shows_looks {
-            row(mut v, "tint-row", "Glass tint") { mut v =>
-                v.rect("swatch", ui.Box { w: .Fixed(26.0), h: .Fixed(26.0), style: v.style(ui.Style { bg: .Some(ink(tint_rgb(s.config.tint))), border_w: 1.0, border: .Some(ink(WHITE, 0.3)), radius: 6.0 }) })
-                v.spacer("space", .Fixed(8.0), .Fixed(1.0))
-                field(mut v, "tint", "Glass tint", s.settings.tint, { move text => Msg.Set(.Tint(move text)) }, .Fixed(96.0))
-            }
+        fold(mut v, "looks", "Appearance", s.settings.shows_looks, .Set(.Looks)) { mut v =>
+            draw_tint(s, mut v, w)
             slide(mut v, "opacity", "Glass opacity", "${std.f64.round(s.config.opacity * 100.0).to_u64()}%", w, ((s.config.opacity - 0.12) / 0.84).to_f32(), { p => Msg.Set(.Opacity(p)) })
             slide(mut v, "blur", "Glass blur", "${s.config.blur.to_u64()}px", w, (s.config.blur / 40.0).to_f32(), { p => Msg.Set(.Blur(p)) })
         }
         rule(mut v, "r3")
         if s.tab.is_on { draw_devices(s, mut v); return }
-        row(mut v, "sync-head", if s.config.sync_token.len() == 0 { "Sync" } else if s.sync.is_linked { "Sync (live)" } else { "Sync (on)" }) { mut v =>
-            button(mut v, "sync-fold", if s.settings.shows_sync { "Hide" } else { "Show" }, 56.0, .Set(.SyncFold))
-        }
-        if s.settings.shows_sync { draw_sync(s, mut v) }
+        fold(mut v, "sync", if s.config.sync_token.len() == 0 { "Sync" } else if s.sync.is_linked { "Sync (live)" } else { "Sync (on)" }, s.settings.shows_sync, .Set(.SyncFold)) { mut v => draw_sync(s, mut v) }
         if !s.is_phone {
             rule(mut v, "r4")
             let on = s.settings.at_login

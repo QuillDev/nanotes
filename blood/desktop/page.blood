@@ -14,6 +14,7 @@ pub const TEXT: u32 = 0xe8e9ee
 pub const WHITE: u32 = 0xffffff
 pub const MUTED: u32 = 0x8b90a0
 pub const FAINT: u32 = 0x555b6b
+pub const CODE_INK: u32 = 0xf4a7bd
 pub const PINK: u32 = 0xdb2777
 pub const BRIGHT: u32 = 0xec4899
 
@@ -49,6 +50,7 @@ priv fn runs_of(text: str, line: nanotes.core.Line) -> Vec<Run> {
     if line.bullet is .Some(b) { cuts.push(b); cuts.push(b + 1) }
     cuts.sort()
     let base = Run { at: line.at, size: BODY, face: SANS, ink: TEXT }
+    if line.quote is .Some(_) { base.face = SANS_SLANT; base.ink = MUTED }
     if line.kind is .Heading { level } { base.size = heading_size(level).0; base.face = SANS_BOLD; base.ink = WHITE }
     let out: Vec<Run> = []
     for i in 1..cuts.len() {
@@ -59,7 +61,7 @@ priv fn runs_of(text: str, line: nanotes.core.Line) -> Vec<Run> {
         let run = Run { at, ..base }
         for s in line.styled {
             if at.from < s.at.from || at.from >= s.at.to { continue }
-            match s.look { .Bold => { run.face = SANS_BOLD; run.ink = WHITE }, .Italic => if run.face == SANS { run.face = SANS_SLANT }, .Link => run.is_link = true }
+            match s.look { .Bold => { run.face = SANS_BOLD; run.ink = WHITE }, .Italic => if run.face == SANS { run.face = SANS_SLANT }, .Link => run.is_link = true, .Code => { run.face = ui.FACE_MONO; run.size = BODY - 2.0; run.ink = CODE_INK } }
         }
         out.push(run)
     }
@@ -164,7 +166,16 @@ pub fn lay_out(sh: ui.Window, text: str, lines: Vec<nanotes.core.Line>, pictures
                 let first: f32 = if line.task is .Some(_) { lead + 16.0 } else if line.bullet is .Some(_) { lead + 6.0 } else { 0.0 }
                 // The indent before a mark is already in `first`.
                 if mark is .Some(m) { runs = [r for r in runs if r.at.from >= m] }
+                // Wrapped rows of a numbered item line up with its words.
+                let count: Option<Piece> = if line.number is .Some(n) {
+                    let stop = std.num.min(n.to + 1, line.at.to)
+                    let own = shown(text, line.at.from, stop)
+                    first = wide(sh, own, BODY, SANS)
+                    runs = [Run { at: nanotes.core.Range { from: std.num.max(r.at.from, stop), to: r.at.to }, ..r } for r in runs if r.at.to > stop]
+                    .Some(Piece { at: nanotes.core.Range { from: line.at.from, to: stop }, text: own, x: 0.0, w: first, size: BODY, face: SANS, ink: MUTED, is_link: false })
+                } else { .None }
                 let parts = wrap(sh, text, runs, line.at, first, room)
+                if count is .Some(c) { let all: Vec<Piece> = [c.clone()]; for p in parts[0].1 { all.push(p.clone()) }; parts[0].1 = move all }
                 for k in 0..parts.len() {
                     let row = Row { line: i, at: parts[k].0, y, h, left: first, pieces: parts[k].1.clone() }
                     if k == 0 && line.task is .Some(_) { row.box = .Some(lead) } else if k == 0 && line.bullet is .Some(_) { row.dot = .Some(lead) }

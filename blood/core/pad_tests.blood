@@ -77,3 +77,21 @@ test "a path is completed only inside a link's target" {
     assert Pad.new("(~/pic").link_target() is .None
     assert Pad.new("![](~/a.png) then").link_target() is .None
 }
+
+test "a numbered list counts on, renumbers what follows and ends on an empty item" {
+    let p = typed(["1. ", "milk", "\n", "eggs"])
+    assert p.text == "1. milk\n2. eggs"
+    p.go(7, false)
+    p.newline()
+    p.write("tea")
+    assert p.text == "1. milk\n2. tea\n3. eggs"
+    p.go(p.text.len(), false)
+    p.newline()
+    p.newline()
+    assert p.text == "1. milk\n2. tea\n3. eggs\n"
+}
+
+test "a quote carries on and ends on an empty line" {
+    let p = typed(["> a", "\n", "b", "\n", "\n"])
+    assert p.text == "> a\n> b\n"
+}
