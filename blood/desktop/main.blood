@@ -57,7 +57,7 @@ priv fn is_on_screen(f: nanotes.core.Frame, sh: ui.Window) -> bool needs { ui.Wi
     wide >= 80.0 && tall >= 80.0
 }
 
-priv fn run(line: Line, asks: std.sync.Channel<Ask>, news: std.sync.Channel<Loaded>, requests: std.sync.Channel<Request>, orders: std.sync.Channel<Order>, heard: std.sync.Channel<News>, updates: std.sync.Channel<Update>, update_asks: std.sync.Channel<UpdateAsk>, can_update: bool) -> (u8, str) needs { ui.WindowHost, nako.native.Files, nako.native.FrostHost, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Stdio, nanotes.macos.Bundle, Phone } {
+priv fn run(line: Line, asks: std.sync.Channel<Ask>, news: std.sync.Channel<Loaded>, requests: std.sync.Channel<Request>, orders: std.sync.Channel<Order>, heard: std.sync.Channel<News>, updates: std.sync.Channel<Update>, update_asks: std.sync.Channel<UpdateAsk>, can_update: bool, pressed: std.sync.Channel<u64>) -> (u8, str) needs { ui.WindowHost, nako.native.Files, nako.native.FrostHost, nako.native.TrayHost, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Stdio, nanotes.macos.Bundle, Phone } {
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
     defer r.close()
     r.set_quit_policy(.Explicit)
@@ -78,8 +78,11 @@ priv fn run(line: Line, asks: std.sync.Channel<Ask>, news: std.sync.Channel<Load
     let looked_at: u64 = 0
     let frost = nako.native.Frost.new()
     let was_visible = false
+    // Windows can turn down the first try, so it gets a few.
+    let tries: u64 = 0
     loop {
         s.now = std.perf.now_ns()
+        let is_up = s.visible
         let going = r.next(mut s,
             { s, mut sh =>
                 sh.window_with(ui.app.MAIN, "nanotes", ui.app.WindowSpec { kind: .FloatingPanel { size: first_size, origin: first_spot, min: .Some(ui.app.Size { w: 380.0, h: 480.0 }), focus: .Activating, visible: s.visible } })
@@ -102,13 +105,20 @@ priv fn run(line: Line, asks: std.sync.Channel<Ask>, news: std.sync.Channel<Load
             let ok = true
             let _ = r.with_window(ui.app.MAIN) { mut sh =>
                 let _ = sh.unregister_hotkey(1)
-                if !s.settings.is_recording { ok = if nanotes.core.read_hotkey(s.config.hotkey) is .Some(k) { sh.register_hotkey(1, k.key, ui.Mods { cmd: k.ctrl, shift: k.shift, opt: k.alt, ctrl: k.super }) } else { false } }
+                if !s.settings.is_recording { ok = if nanotes.core.read_hotkey(s.config.hotkey, std.os.target()) is .Some(k) { sh.register_hotkey(1, k.key, ui.Mods { cmd: k.ctrl, shift: k.shift, opt: k.alt, ctrl: k.super }) } else { false } }
             }
             if !ok { std.sys.Stdio.eprintln("nanotes: this desktop didn't take ${s.config.hotkey}. Bind a key to `nanotes --toggle` there instead.") }
         }
         s.is_front = r.focused(ui.app.MAIN)
         if Phone.here() { s.hear_phone(); s.visible = true }
         while line.next() is .Some(c) { let _ = r.send(mut s, ui.app.MAIN, .Call(c.clone())) { mut s, move msg, mut _c => update(mut s, move msg) } }
+        while pressed.try_recv() is .Ok(row) {
+            let _ = r.send(mut s, ui.app.MAIN, .Call(Call { toggles: false, token: "" })) { mut s, move msg, mut _c => update(mut s, move msg) }
+            if row == 2 { let _ = r.send(mut s, ui.app.MAIN, .New) { mut s, move msg, mut _c => update(mut s, move msg) } }
+            if row == 3 && !s.settings.is_open { let _ = r.send(mut s, ui.app.MAIN, .Settings) { mut s, move msg, mut _c => update(mut s, move msg) } }
+            // A note that can't be saved keeps the app open, with the reason on show.
+            if row == 5 { s.save(); if s.problem.len() == 0 { let _ = s.sync_turn([]); return (0, "") } }
+        }
         let shown = s.visible
         s.come_forward()
         if s.visible != shown { r.wake_now() }
@@ -128,7 +138,11 @@ priv fn run(line: Line, asks: std.sync.Channel<Ask>, news: std.sync.Channel<Load
                         let _ = try std.sys.Fs.write_atomic(std.path.join(config_folder(), "window-frame.json"), std.bytes.of_str(nanotes.core.write_frame(f)))
                     }
                 }
-                if s.visible && std.mem.replace(mut s.raise, .None) is .Some(token) { lw.sh.raise(token) }
+                // A window that isn't up yet can't take the keyboard, so one just asked for waits a turn.
+                if s.visible && is_up && std.mem.replace(mut s.raise, .None) is .Some(token) {
+                    if tries == 0 || !s.is_front { lw.sh.raise(token) }
+                    if (tries > 0 && s.is_front) || tries >= 5 || !(std.os.target() is .Windows) { tries = 0 } else { tries += 1; s.raise = .Some(token.clone()) }
+                }
                 while news.try_recv() is .Ok(p) { s.take_picture(mut lw.sh, p) }
                 let said: Vec<News> = []
                 let _ = heard.drain(mut said)
@@ -190,8 +204,14 @@ pub fn State.save_soon(mut s: State) -> bool needs { std.sys.Fs } {
     true
 }
 
+/// The icon by the clock on Windows. Sends the menu's row, or 0 for a click on the icon.
+priv fn answer_tray(pressed: std.sync.Channel<u64>, stop: std.tasks.CancelToken) needs { nako.native.TrayHost, std.Unsafe, std.tasks.Tasks } {
+    if !(std.os.target() is .Windows) { return }
+    nako.native.run_tray("moe.quill.nanotes.tray", "nanotes", ["Show nanotes", "New note", "Settings", "", "Quit nanotes"], [], 0, stop) { row, move _token => let _ = pressed.send(row) }
+}
+
 /// Runs the window beside the threads that read pictures and open links.
-priv fn serve(line: Line, own: Option<Install>) -> (u8, str) needs { ui.WindowHost, nako.native.Files, nako.native.FrostHost, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks, tls.Tls, http.Tls, http.HostLookup, nanotes.macos.Bundle, Phone } {
+priv fn serve(line: Line, own: Option<Install>) -> (u8, str) needs { std.Unsafe, ui.WindowHost, nako.native.Files, nako.native.FrostHost, nako.native.TrayHost, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks, tls.Tls, http.Tls, http.HostLookup, nanotes.macos.Bundle, Phone } {
     let asks: std.sync.Channel<Ask> = std.sync.Channel.new(0)
     defer std.sync.Channel.release(move asks)
     let news: std.sync.Channel<Loaded> = std.sync.Channel.new(0)
@@ -206,6 +226,8 @@ priv fn serve(line: Line, own: Option<Install>) -> (u8, str) needs { ui.WindowHo
     defer std.sync.Channel.release(move updates)
     let update_asks: std.sync.Channel<UpdateAsk> = std.sync.Channel.unbounded()
     defer std.sync.Channel.release(move update_asks)
+    let pressed: std.sync.Channel<u64> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move pressed)
     let home = std.sys.home_dir() ?? ""
     let can_update = own is .Some(_)
     scope {
@@ -215,7 +237,8 @@ priv fn serve(line: Line, own: Option<Install>) -> (u8, str) needs { ui.WindowHo
         let four = fork { stay_linked(orders, heard) }
         let five = fork { answer_updates(own, update_asks, updates) }
         let stop = std.tasks.scope_token()
-        let code = run(line, asks, news, requests, orders, heard, updates, update_asks, can_update)
+        let six = fork { answer_tray(pressed, stop) }
+        let code = run(line, asks, news, requests, orders, heard, updates, update_asks, can_update, pressed)
         asks.close()
         requests.close()
         orders.close()
@@ -224,6 +247,7 @@ priv fn serve(line: Line, own: Option<Install>) -> (u8, str) needs { ui.WindowHo
         three.join_ok()
         four.join_ok()
         five.join_ok()
+        six.join_ok()
         one.join_ok()
         two.join_ok()
         code
@@ -231,7 +255,7 @@ priv fn serve(line: Line, own: Option<Install>) -> (u8, str) needs { ui.WindowHo
 }
 
 /// `--toggle` shows or hides the running copy, or starts one. Without it a second start only shows it.
-pub fn start() -> u8 needs { std.sys.ProcSys, ui.WindowHost, nako.native.Files, nako.native.FrostHost, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.Unix, std.tasks.Tasks, tls.Tls, http.Tls, http.HostLookup, nanotes.macos.Bundle, Phone } {
+pub fn start() -> u8 needs { std.Unsafe, std.sys.ProcSys, ui.WindowHost, nako.native.Files, nako.native.FrostHost, nako.native.TrayHost, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.Unix, std.tasks.Tasks, tls.Tls, http.Tls, http.HostLookup, nanotes.macos.Bundle, Phone } {
     let folder = config_folder()
     let opened = try Line.open(folder)
     match move opened {
