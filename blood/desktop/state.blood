@@ -67,6 +67,9 @@ pub struct State {
     /// Whether the window has the keyboard, wherever in it.
     pub is_front: bool = false
     pub icons: Icons = Icons {}
+    /// Whether Windows frosts what is behind the window, and rounds it.
+    pub is_frosted: bool = false
+    pub glow: ui.ImageId = ui.ImageId.none()
     pub settings: Settings = Settings {}
     pub sync: Sync = Sync {}
     /// Whether this copy can update itself.

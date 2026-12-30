@@ -93,6 +93,8 @@ priv fn run(line: Line, asks: std.sync.Channel<Ask>, news: std.sync.Channel<Load
             is_ready = true
             let _ = r.with_window(ui.app.MAIN) { mut sh =>
                 s.icons = load_icons(mut sh)
+                s.glow = load_glow(mut sh)
+                if std.os.target() is .Windows { s.is_frosted = sh.set_glass(ui.GlassKnobs { frost_opacity: 1.0, ..ui.GlassKnobs.glass(.Regular, 8.0) }) }
                 if place is .Some(f) && !is_on_screen(f, sh) && sh.window_display() is .Some(d) { let a = d.visible_rect(); let _ = sh.set_panel_origin(a.x + 40.0, a.y + 40.0) }
             }
             s.settings.rebind = true
