@@ -42,7 +42,7 @@ pub fn run_errands(asks: std.sync.Channel<Request>, news: std.sync.Channel<News>
 priv enum End { Lost, Refused, Told(Order), Closed }
 
 priv fn talk(turn: u64, url: str, token: str, orders: std.sync.Channel<Order>, news: std.sync.Channel<News>) -> (End, bool)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, http.Tls, http.HostLookup }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls, http.Tls, http.HostLookup }
 {
     let limits = http.WsClientConfig { max_frame_bytes: MOST_ANSWER, max_message_bytes: MOST_ANSWER }
     let made = try nako_tls.Link.open(url, limits)
@@ -74,7 +74,7 @@ priv fn talk(turn: u64, url: str, token: str, orders: std.sync.Channel<Order>, n
 }
 
 /// Keeps one live connection, trying again when it drops, until `orders` closes.
-pub fn stay_linked(orders: std.sync.Channel<Order>, news: std.sync.Channel<News>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, http.Tls, http.HostLookup } {
+pub fn stay_linked(orders: std.sync.Channel<Order>, news: std.sync.Channel<News>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls, http.Tls, http.HostLookup } {
     let next: Option<Order> = .None
     let wait: u64 = 0
     loop {

@@ -18,20 +18,25 @@ const view = (p, n) => new Uint8Array(page.wasm.memory.buffer, p >>> 0, n >>> 0)
 /** Copies each of `parts` in, calls `go` with where they are, then lets them go. */
 function pass(parts, go) {
   const all = parts.map(part => typeof part === 'string' ? encoder.encode(part) : part), places = []
-  try {
-    for (const data of all) { const p = page.wasm.blood_alloc(data.length || 1, 16) >>> 0; places.push(p); view(p, data.length).set(data) }
-    return go(...all.flatMap((data, i) => [places[i], data.length]))
-  } finally { places.forEach((p, i) => page.wasm.blood_free(p, all[i].length || 1)) }
+  for (const data of all) { const p = page.wasm.blood_alloc(data.length || 1, 16) >>> 0; places.push(p); view(p, data.length).set(data) }
+  const result = go(...all.flatMap((data, i) => [places[i], data.length]))
+  // A trap retires the instance. Even freeing the inputs would trap again.
+  if (!page.signal.aborted) places.forEach((p, i) => page.wasm.blood_free(p, all[i].length || 1))
+  return result
 }
 /** Hands something to the app between its turns. */
-const give = (parts, go) => queueMicrotask(() => { try { pass(parts, go); page.wake() } catch (error) { page.stop(); onError(error) } })
+const give = (parts, go) => queueMicrotask(() => {
+  if (!page || page.signal.aborted) return
+  try { pass(parts, go); page.wake() } catch (error) { page.fail(error) }
+})
 
 // Notes live only in this page until the server has them.
 let isLeaving = false
 function hasUnsent() {
   if (!id || isLeaving) return false
+  if (page.signal.aborted) return true
   // Takes in the last keys first.
-  try { page.wasm.nanotes_turn(id); return page.wasm.nanotes_unsent(id) === 1 } catch { return true }
+  try { page.wasm.nanotes_turn(id); return page.signal.aborted || page.wasm.nanotes_unsent(id) === 1 } catch (error) { page.fail(error); return true }
 }
 addEventListener('beforeunload', e => { if (hasUnsent()) e.preventDefault() })
 
@@ -105,9 +110,11 @@ async function start() {
   const { app, fonts } = await import('nanotes:assets')
   const ready = Promise.all(FONTS.map(async name => document.fonts.add(await new FontFace(name, `url(${fonts[name]})`).load())))
   page = await createWindow({ canvas, typed, file: app, imports, ready, onError })
+  if (page.signal.aborted) return
+  page.signal.addEventListener('abort', imports.nanotes_hang, { once: true })
   id = pass([location.origin, kept(KEEP) || '{}', kept(NAME) || (/android|iphone|ipad/i.test(navigator.userAgent) ? 'Mobile' : 'Web')], (...at) => page.wasm.nanotes_open(...at))
   if (!id) throw Error('the window could not open')
   page.run(() => page.wasm.nanotes_turn(id))
-  await account.refresh()
+  if (!page.signal.aborted) await account.refresh()
 }
-start().catch(onError)
+start().catch(error => page ? page.fail(error) : onError(error))
