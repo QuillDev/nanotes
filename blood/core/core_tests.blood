@@ -60,3 +60,11 @@ test "only a closed fence becomes a code block" {
     assert lines[2].kind is .FenceEnd
     assert lines[3].kind is .Text && lines[4].kind is .Text && lines[5].kind is .Text
 }
+
+priv fn key_on(os: std.os.Os) -> u32 { (read_hotkey("control+shift+Digit4", os) ?? Hotkey { key: 0 }).key }
+
+test "a hotkey names the same key on every system" {
+    assert key_on(.Windows) == 52 && key_on(.MacOs) == 21 && key_on(.Linux) == 13
+    let k = read_hotkey("control+shift+Digit4", .Windows) ?? Hotkey { key: 0 }
+    assert k.ctrl && k.shift && !k.alt && !k.super
+}

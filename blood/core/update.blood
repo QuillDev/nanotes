@@ -1,4 +1,4 @@
 namespace nanotes.core
 
 /// The version in package.json, which the release build compares.
-pub const VERSION: str = "0.5.5"
+pub const VERSION: str = "0.5.6"

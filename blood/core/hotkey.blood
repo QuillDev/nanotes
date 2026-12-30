@@ -4,26 +4,31 @@ namespace nanotes.core
 @derive(Copy, Eq)
 pub struct Hotkey { pub key: u32, pub ctrl: bool = false, pub alt: bool = false, pub shift: bool = false, pub super: bool = false }
 
-/// Where each key is on an X11 keyboard.
-priv fn x11_key(code: str) -> Option<u32> {
-    let rows: [(u32, str); 4] = [(24, "QWERTYUIOP"), (38, "ASDFGHJKL"), (52, "ZXCVBNM"), (10, "1234567890")]
-    for (first, keys) in rows {
-        for i in 0..keys.len() {
-            let name = keys[i..i + 1].clone()
-            if code == "Key$name" || code == "Digit$name" { return .Some(first + i.to_u32()) }
-        }
-    }
-    for n in 1..11u32 { if code == "F$n" { return .Some(66 + n) } }
-    let named: [(str, u32); 28] = [("F11", 95), ("F12", 96), ("Space", 65), ("Enter", 36), ("Tab", 23), ("Backspace", 22), ("Delete", 119), ("Insert", 118), ("Home", 110), ("End", 115),
-        ("PageUp", 112), ("PageDown", 117), ("ArrowUp", 111), ("ArrowDown", 116), ("ArrowLeft", 113), ("ArrowRight", 114), ("Minus", 20), ("Equal", 21), ("BracketLeft", 34), ("BracketRight", 35),
-        ("Backslash", 51), ("Semicolon", 47), ("Quote", 48), ("Comma", 59), ("Period", 60), ("Slash", 61), ("Backquote", 49), ("Escape", 9)]
-    for (name, key) in named { if code == name { return .Some(key) } }
+/// Each key's number for X11, Windows and the Mac.
+priv const KEYS: [(str, u32, u32, u32); 74] = [
+    ("KeyQ", 24, 81, 12), ("KeyW", 25, 87, 13), ("KeyE", 26, 69, 14), ("KeyR", 27, 82, 15), ("KeyT", 28, 84, 17), ("KeyY", 29, 89, 16),
+    ("KeyU", 30, 85, 32), ("KeyI", 31, 73, 34), ("KeyO", 32, 79, 31), ("KeyP", 33, 80, 35), ("KeyA", 38, 65, 0), ("KeyS", 39, 83, 1),
+    ("KeyD", 40, 68, 2), ("KeyF", 41, 70, 3), ("KeyG", 42, 71, 5), ("KeyH", 43, 72, 4), ("KeyJ", 44, 74, 38), ("KeyK", 45, 75, 40),
+    ("KeyL", 46, 76, 37), ("KeyZ", 52, 90, 6), ("KeyX", 53, 88, 7), ("KeyC", 54, 67, 8), ("KeyV", 55, 86, 9), ("KeyB", 56, 66, 11),
+    ("KeyN", 57, 78, 45), ("KeyM", 58, 77, 46), ("Digit1", 10, 49, 18), ("Digit2", 11, 50, 19), ("Digit3", 12, 51, 20), ("Digit4", 13, 52, 21),
+    ("Digit5", 14, 53, 23), ("Digit6", 15, 54, 22), ("Digit7", 16, 55, 26), ("Digit8", 17, 56, 28), ("Digit9", 18, 57, 25), ("Digit0", 19, 48, 29),
+    ("F1", 67, 112, 122), ("F2", 68, 113, 120), ("F3", 69, 114, 99), ("F4", 70, 115, 118), ("F5", 71, 116, 96), ("F6", 72, 117, 97),
+    ("F7", 73, 118, 98), ("F8", 74, 119, 100), ("F9", 75, 120, 101), ("F10", 76, 121, 109), ("F11", 95, 122, 103), ("F12", 96, 123, 111),
+    ("Space", 65, 32, 49), ("Enter", 36, 13, 36), ("Tab", 23, 9, 48), ("Backspace", 22, 8, 51), ("Delete", 119, 46, 117), ("Insert", 118, 45, 114),
+    ("Home", 110, 36, 115), ("End", 115, 35, 119), ("PageUp", 112, 33, 116), ("PageDown", 117, 34, 121), ("ArrowUp", 111, 38, 126), ("ArrowDown", 116, 40, 125),
+    ("ArrowLeft", 113, 37, 123), ("ArrowRight", 114, 39, 124), ("Minus", 20, 189, 27), ("Equal", 21, 187, 24), ("BracketLeft", 34, 219, 33), ("BracketRight", 35, 221, 30),
+    ("Backslash", 51, 220, 42), ("Semicolon", 47, 186, 41), ("Quote", 48, 222, 39), ("Comma", 59, 188, 43), ("Period", 60, 190, 47), ("Slash", 61, 191, 44),
+    ("Backquote", 49, 192, 50), ("Escape", 9, 27, 53)
+]
+
+priv fn key_code(name: str, os: std.os.Os) -> Option<u32> {
+    for (key, x11, windows, mac) in KEYS { if key == name { return .Some(match os { .Windows => windows, .MacOs => mac, _ => x11 }) } }
     .None
 }
 
-pub fn read_hotkey(text: str) -> Option<Hotkey> {
+pub fn read_hotkey(text: str, os: std.os.Os) -> Option<Hotkey> {
     let parts = text.split("+")
-    let out = Hotkey { key: x11_key(parts[parts.len() - 1].trim())? }
+    let out = Hotkey { key: key_code(parts[parts.len() - 1].trim(), os)? }
     for i in 0..parts.len() - 1 {
         match lower(parts[i].trim()) {
             "alt" | "option" => out.alt = true,
