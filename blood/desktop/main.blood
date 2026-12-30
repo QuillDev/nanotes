@@ -21,7 +21,7 @@ priv fn font_folder() -> str needs { std.sys.Env, std.sys.Fs, nako.native.Files,
     let folder = std.path.join(nako.native.asset_folder(config_folder()), "fonts")
     if nako.native.embedded_assets() {
         let _ = try std.sys.Fs.make_dir_all(folder)
-        for name in ["Inter-Regular.ttf", "Inter-Medium.ttf", "Inter-SemiBold.ttf", "Inter-Oblique.ttf", "Inter-LICENSE.txt"] {
+        for name in ["Inter-Regular.ttf", "Inter-Medium.ttf", "Inter-SemiBold.ttf", "Inter-MediumItalic.ttf", "Inter-LICENSE.txt"] {
             if nako.native.built_in(name) is .Some(bytes) { let _ = try std.sys.Fs.write_atomic(std.path.join(folder, name), bytes) }
         }
     }
@@ -63,7 +63,7 @@ priv fn run(line: Line, asks: std.sync.Channel<Ask>, news: std.sync.Channel<Load
     r.set_quit_policy(.Explicit)
     r.set_idle_wait_ms(50)
     let fonts = font_folder()
-    for (face, file) in [(SANS, "Inter-Regular"), (SANS_MEDIUM, "Inter-Medium"), (SANS_BOLD, "Inter-SemiBold"), (SANS_SLANT, "Inter-Oblique")] { r.font(face, "$fonts/$file.ttf") }
+    for (face, file) in [(SANS, "Inter-Medium"), (SANS_MEDIUM, "Inter-Medium"), (SANS_BOLD, "Inter-SemiBold"), (SANS_SLANT, "Inter-MediumItalic")] { r.font(face, "$fonts/$file.ttf") }
     let s = State { is_phone: Phone.here(), updates: can_update }
     let raw: Option<str> = try { .Some(std.sys.Fs.read_text(std.path.join(config_folder(), "settings.json"))?) } catch { _ => .None }
     s.config = nanotes.core.read_config(raw ?? "{}")

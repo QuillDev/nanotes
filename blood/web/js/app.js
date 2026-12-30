@@ -3,7 +3,7 @@ import { createWindow } from '../../build/web/native.js'
 import { createAccount } from './account.js'
 import { formatTrap } from '../../build/web/trap.js'
 
-const KEEP = 'nanotes:settings', NAME = 'nanotes:clientName', FONTS = ['Inter-Regular', 'Inter-Medium', 'Inter-SemiBold', 'Inter-Oblique']
+const KEEP = 'nanotes:settings', NAME = 'nanotes:clientName', FONTS = ['Inter-Regular', 'Inter-Medium', 'Inter-SemiBold', 'Inter-MediumItalic']
 const MOST_W = 1600, MOST_H = 720
 const encoder = new TextEncoder(), decoder = new TextDecoder()
 const root = document.getElementById('root')
