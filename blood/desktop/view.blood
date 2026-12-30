@@ -138,6 +138,8 @@ priv fn draw_bar(s: State, mut v: ui.View<Msg>) {
         v.row("actions", ui.Box { h: .Fill, justify: .End, align: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: 12.0, bottom: 0.0 } }) { mut v =>
             if s.is_phone || s.tab.is_on {
                 nako.ui.action(mut v, "settings", "Settings", 32.0, ui.Style { hover_bg: .Some(ink(0x17171b)), color: .Some(ink(MUTED)), radius: 7.0, font: ui.Font.sized(12.5, SANS_MEDIUM) }, true, .Settings, nako.ui.Icon {}, 0.0, .Fixed(74.0))
+            } else {
+                icon_button(mut v, "settings", "Settings", nako.ui.Icon { path: "M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915M15 12a3 3 0 1 1-6 0a3 3 0 0 1 6 0", ink: .Some(ink(MUTED)), size: 16.0 }, 28.0, .Settings)
             }
             icon_button(mut v, "new", "New note", nako.ui.Icon { path: "M5 12h14M12 5v14", ink: .Some(ink(MUTED)), size: 16.0 }, 28.0, .New)
         }
@@ -221,7 +223,8 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 'o' }, ui.Mods { cmd: true }, .Settings)
     v.stack("root", ui.Box { h: .Fill }) { mut v =>
         if s.tab.is_door() { draw_door(s, mut v); return }
-        v.col("all", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.over_srgb(ui.Color.over_srgb(ink(0x09090b), ink(tint_rgb(s.config.tint)), s.config.opacity.to_f32()), ink(WHITE), (s.config.blur / 40.0 * 0.05).to_f32())) }) }) { mut v =>
+        nako.native.draw_glass(mut v, "glass", ui.Size { w: s.w, h: s.h }, s.frost, ink(tint_rgb(s.config.tint)), s.config.opacity.to_f32(), ink(0x09090b))
+        v.col("all", ui.Box { h: .Fill }) { mut v =>
             draw_bar(s, mut v)
             if s.settings.is_open { draw_settings(s, mut v) } else { draw_note(s, mut v) }
         }

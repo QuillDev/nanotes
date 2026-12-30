@@ -2,7 +2,7 @@
 namespace nanotes.core
 
 @derive(Copy, Eq)
-pub enum Look { Bold, Italic, Link }
+pub enum Look { Bold, Italic, Link, Code }
 
 /// Bytes of the whole note.
 @derive(Copy, Eq)
@@ -32,6 +32,10 @@ pub struct Line {
     pub is_done: bool = false
     /// The list mark, drawn as a dot.
     pub bullet: Option<u64> = .None
+    /// `1.` or `1)`, without the space after it.
+    pub number: Option<Range> = .None
+    /// The `>` of a quote.
+    pub quote: Option<u64> = .None
     pub images: Vec<str> = []
     /// Where links go, in the order of their `Link` looks.
     pub links: Vec<str> = []
@@ -120,6 +124,11 @@ priv fn read_text(text: str, line: Range) -> Line {
             out.is_done = state != ' '
         } else { out.bullet = .Some(mark) }
     }
+    if c == '>' { out.quote = .Some(mark) }
+    let digits = mark
+    while digits < end && digits - mark < 9 && text.byte(digits) >= '0' && text.byte(digits) <= '9' { digits += 1 }
+    if digits > mark && (at(text, digits, end) == '.' || at(text, digits, end) == ')') && is_space(at(text, digits + 1, end)) { out.number = .Some(Range { from: mark, to: digits + 1 }) }
+    read_code(text, mut out)
     read_links(text, mut out)
     read_emphasis(text, mut out, 2)
     read_emphasis(text, mut out, 1)
@@ -153,10 +162,36 @@ priv fn add_link(mut line: Line, whole: Range, words: Range, move url: str) {
     line.links.push(move url)
 }
 
-priv fn read_links(text: str, mut line: Line) {
+/// `code` between runs of as many backticks.
+priv fn read_code(text: str, mut line: Line) {
     let end = line.at.to
     let i = line.at.from
     while i < end {
+        if text.byte(i) != '`' { i += 1; continue }
+        let open = run_end(text, i, end, '`')
+        let k = open
+        let close: Option<u64> = .None
+        while k < end {
+            if text.byte(k) != '`' { k += 1; continue }
+            let stop = run_end(text, k, end, '`')
+            if stop - k == open - i { close = .Some(k); break }
+            k = stop
+        }
+        let .Some(shut) = close else { i = open; continue }
+        let stop = shut + (open - i)
+        line.hidden.push(Range { from: i, to: open })
+        line.hidden.push(Range { from: shut, to: stop })
+        line.styled.push(Styled { at: Range { from: open, to: shut }, look: .Code })
+        i = stop
+    }
+}
+
+priv fn read_links(text: str, mut line: Line) {
+    let end = line.at.to
+    let i = line.at.from
+    let code = [s.at for s in line.styled]
+    while i < end {
+        if code.find_index({ r => i >= r.from && i < r.to }) is .Some(n) { i = code[n].to; continue }
         let c = text.byte(i)
         if c == '[' {
             let close = i + 1

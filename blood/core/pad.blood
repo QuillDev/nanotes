@@ -269,6 +269,13 @@ pub fn Pad.newline(mut p: Pad) {
         p.change(from, from, "\n$indent", from + 1 + indent.len())
         return
     }
+    if line.number is .Some(n) && from >= n.to { p.next_number(i, n, from); return }
+    if line.quote is .Some(q) && from > q {
+        if skip_space(p.text, q + 1, line.at.to) == line.at.to { p.change(line.at.from, line.at.to, "", line.at.from); return }
+        let made = "\n${p.text[line.at.from..q]}> "
+        p.change(from, from, made, from + made.len())
+        return
+    }
     let mark: Option<(u64, u64)> = if line.task is .Some(t) { .Some((t.from, t.to)) } else if line.bullet is .Some(b) { .Some((b, b + 1)) } else { .None }
     if mark is .Some(m) && from >= m.1 {
         let rest = skip_space(p.text, m.1, line.at.to)
@@ -278,6 +285,37 @@ pub fn Pad.newline(mut p: Pad) {
         return
     }
     p.change(from, from, "\n", from + 1)
+}
+
+priv fn number_at(text: str, mark: Range) -> u64 {
+    let n: u64 = 0
+    for i in mark.from..mark.to - 1 { n = n * 10 + (text.byte(i) - '0').to_u64() }
+    n
+}
+
+/// Starts the next numbered item and counts the ones after it again. Enter on an empty item ends the list.
+priv fn Pad.next_number(mut p: Pad, line: u64, mark: Range, from: u64) {
+    let at = p.lines[line].at
+    if skip_space(p.text, mark.to, at.to) == at.to { p.change(at.from, at.to, "", at.from); return }
+    let indent = mark.from - at.from
+    let count = number_at(p.text, mark) + 1
+    let made = "\n${p.text[at.from..mark.from]}$count${p.text[mark.to - 1..mark.to]} "
+    let caret = from + made.len()
+    made.push(p.text[from..at.to])
+    let end = at.to
+    let k = line + 1
+    while k < p.lines.len() {
+        let next = p.lines[k].clone()
+        let deep = skip_space(p.text, next.at.from, next.at.to) - next.at.from
+        if deep > indent && next.at.from + deep < next.at.to { made.push(p.text[end..next.at.to]) }
+        else if next.number is .Some(n) && deep == indent {
+            count += 1
+            made.push("\n${p.text[next.at.from..n.from]}$count${p.text[n.to - 1..next.at.to]}")
+        } else { break }
+        end = next.at.to
+        k += 1
+    }
+    p.change(from, end, made, caret)
 }
 
 /// Takes the fences off a block and keeps what is in it.

@@ -67,6 +67,8 @@ pub struct State {
     /// Whether the window has the keyboard, wherever in it.
     pub is_front: bool = false
     pub icons: Icons = Icons {}
+    /// What is behind the window, blurred. None where the glass is only see-through.
+    pub frost: ui.ImageId = ui.ImageId.none()
     pub settings: Settings = Settings {}
     pub sync: Sync = Sync {}
     /// Whether this copy can update itself.
