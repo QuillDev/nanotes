@@ -5,7 +5,7 @@ import { mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 
 const blood = join(import.meta.dir, ".."), made = join(blood, "build/web"), out = join(blood, "../dist-web-blood");
-const tool = process.env["BLOOD"] ?? `${process.env["HOME"]}/.blood/toolchains/v0.0.24/blood`;
+const tool = process.env["BLOOD"] ?? `${process.env["HOME"]}/.blood/toolchains/v0.0.27/blood`;
 await rm(made, { recursive: true, force: true });
 await mkdir(made, { recursive: true });
 await $`${tool} build nanotes.web --target wasm32-unknown-unknown --emit cdylib -o build/web/app.wasm`.cwd(blood);

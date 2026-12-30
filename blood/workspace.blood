@@ -8,9 +8,8 @@ Workspace {
         "nako-native/renderer/presenter", "nako-native/renderer/recovery", "nako-native/renderer/vulkan", "nako-native/renderer/metal", "nako-native/renderer/metal_frame"
     ]
     grants: [
-        Grant { via: ["http", "schedule"], caps: [.Clock] }
-        Grant { via: ["http", "tls"], caps: [.Fs] }
-        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+        Grant { source: .Blood, via: ["http", "schedule"], caps: [.Clock] }
+        Grant { source: .Blood, via: ["http", "tls.io"], caps: [.Fs, .Net] }
     ]
-    toolchain: "0.0.24"
+    toolchain: "0.0.27"
 }

@@ -10,10 +10,12 @@ Package {
         Dep { name: "ui.app", allow_ffi: true }
         Dep { name: "nako.ui", allow_ffi: true }
         Dep { name: "nako.native", allow_ffi: true }
+        Dep { name: "nako.platform", allow_ffi: true }
         Dep { name: "nako_tls", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
         Dep { name: "nako.update", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "http.tls", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
         Dep { name: "nanotes.macos", allow_ffi: true }
         Dep { name: "nanotes.windows", allow_ffi: true }
         Dep { name: "syntax", source: .Blood }

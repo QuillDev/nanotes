@@ -1,0 +1,5 @@
+/// The desktop entry owns its host even though Android and web depend on the same package.
+Package {
+    name: "nanotes"
+    entry: "nanotes.desktop.main"
+}

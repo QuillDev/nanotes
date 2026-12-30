@@ -9,6 +9,7 @@ Package {
         Dep { name: "ui.app", allow_ffi: true }
         Dep { name: "nako.native", allow_ffi: true }
         Dep { name: "image", source: .Blood }
+        Dep { name: "abi" }
     ]
     // The page's script provides the imports.
     ffi: Ffi { symbols: ["nanotes_*"], common: Link { ld_flags: ["--allow-undefined"] } }

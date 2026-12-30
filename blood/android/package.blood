@@ -4,9 +4,11 @@ Package {
     version: "0.5.0"
     deps: [
         Dep { name: "nanotes.desktop", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "nanotes.macos", allow_ffi: true }
         Dep { name: "android_view", allow_ffi: true }
         Dep { name: "nako.native", allow_ffi: true }
         Dep { name: "http.tls", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     ]
     ffi: Ffi {
