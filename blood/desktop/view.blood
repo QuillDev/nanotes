@@ -214,13 +214,6 @@ priv fn draw_menu(s: State, mut v: ui.View<Msg>) {
     }
 }
 
-/// Windows mixes the window with what is behind it. Elsewhere it is solid.
-priv fn glass(s: State) -> ui.Style {
-    let (tint, part) = (ink(tint_rgb(s.config.tint)), s.config.opacity.to_f32())
-    if !(std.os.target() is .Windows) { return ui.Style { bg: .Some(ui.Color.over_srgb(ink(0x09090b), tint, part)) } }
-    if s.is_frosted { ui.Style { bg: .Some(tint.with_alpha(part)) } } else { ui.Style { bg: .Some(tint.with_alpha(part)), radius: 12.0, border_w: 1.0, border: .Some(ink(WHITE, 0.14)), clip_children: true } }
-}
-
 pub fn draw(s: State, mut v: ui.View<Msg>) {
     v.key(.Hotkey { id: 1 }, ui.Mods {}, .Hot)
     v.key(.Escape, ui.Mods {}, .Escape)
@@ -230,10 +223,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 'o' }, ui.Mods { cmd: true }, .Settings)
     v.stack("root", ui.Box { h: .Fill }) { mut v =>
         if s.tab.is_door() { draw_door(s, mut v); return }
-        v.stack("glass", ui.Box { h: .Fill, style: v.style(glass(s)) }) { mut v =>
-            v.decorative()
-            if !s.glow.is_none() { v.image_styled("glow", ui.Size { w: s.w, h: s.h }, s.glow, v.style(ui.Style { opacity: (s.config.blur / 40.0).to_f32() })) }
-        }
+        nako.native.draw_glass(mut v, "glass", ui.Size { w: s.w, h: s.h }, s.frost, ink(tint_rgb(s.config.tint)), s.config.opacity.to_f32(), ink(0x09090b))
         v.col("all", ui.Box { h: .Fill }) { mut v =>
             draw_bar(s, mut v)
             if s.settings.is_open { draw_settings(s, mut v) } else { draw_note(s, mut v) }

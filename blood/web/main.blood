@@ -69,7 +69,7 @@ priv fn turn_page(mut m: Main) -> bool needs { Js, ui.WindowHost, std.sys.Clock,
     if !m.is_ready {
         m.is_ready = true
         let _ = try std.sys.Fs.make_dir_all(ROOT)
-        let _ = m.r.with_window(ui.app.MAIN) { mut sh => m.s.icons = nanotes.desktop.load_icons(mut sh); m.s.glow = nanotes.desktop.load_glow(mut sh) }
+        let _ = m.r.with_window(ui.app.MAIN) { mut sh => m.s.icons = nanotes.desktop.load_icons(mut sh) }
         m.s.refocus = true
     }
     if !m.s.tab.is_door() && std.mem.replace(mut m.s.refocus, false) { m.s.put_focus(mut m.r) }

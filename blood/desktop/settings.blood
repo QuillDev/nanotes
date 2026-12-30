@@ -283,7 +283,7 @@ pub fn draw_settings(s: State, mut v: ui.View<Msg>) {
         fold(mut v, "looks", "Appearance", s.settings.shows_looks, .Set(.Looks)) { mut v =>
             draw_tint(s, mut v, w)
             slide(mut v, "opacity", "Glass opacity", "${std.f64.round(s.config.opacity * 100.0).to_u64()}%", w, ((s.config.opacity - 0.12) / 0.84).to_f32(), { p => Msg.Set(.Opacity(p)) })
-            slide(mut v, "blur", "Glass blur", "${s.config.blur.to_u64()}px", w, (s.config.blur / 40.0).to_f32(), { p => Msg.Set(.Blur(p)) })
+            if nako.native.is_see_through() { slide(mut v, "blur", "Glass blur", "${s.config.blur.to_u64()}px", w, (s.config.blur / 40.0).to_f32(), { p => Msg.Set(.Blur(p)) }) }
         }
         rule(mut v, "r3")
         if s.tab.is_on { draw_devices(s, mut v); return }

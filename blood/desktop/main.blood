@@ -57,7 +57,7 @@ priv fn is_on_screen(f: nanotes.core.Frame, sh: ui.Window) -> bool needs { ui.Wi
     wide >= 80.0 && tall >= 80.0
 }
 
-priv fn run(line: Line, asks: std.sync.Channel<Ask>, news: std.sync.Channel<Loaded>, requests: std.sync.Channel<Request>, orders: std.sync.Channel<Order>, heard: std.sync.Channel<News>, updates: std.sync.Channel<Update>, update_asks: std.sync.Channel<UpdateAsk>, can_update: bool) -> (u8, str) needs { ui.WindowHost, nako.native.Files, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Stdio, nanotes.macos.Bundle, Phone } {
+priv fn run(line: Line, asks: std.sync.Channel<Ask>, news: std.sync.Channel<Loaded>, requests: std.sync.Channel<Request>, orders: std.sync.Channel<Order>, heard: std.sync.Channel<News>, updates: std.sync.Channel<Update>, update_asks: std.sync.Channel<UpdateAsk>, can_update: bool) -> (u8, str) needs { ui.WindowHost, nako.native.Files, nako.native.FrostHost, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Stdio, nanotes.macos.Bundle, Phone } {
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
     defer r.close()
     r.set_quit_policy(.Explicit)
@@ -76,6 +76,7 @@ priv fn run(line: Line, asks: std.sync.Channel<Ask>, news: std.sync.Channel<Load
     let first_size = ui.app.Size { w: start.w.to_f32(), h: start.h.to_f32() }
     let first_spot: Option<ui.app.Point> = if place is .Some(f) { .Some(ui.app.Point { x: f.x.to_f32(), y: f.y.to_f32() }) } else { .None }
     let looked_at: u64 = 0
+    let frost = nako.native.Frost.new()
     let was_visible = false
     loop {
         s.now = std.perf.now_ns()
@@ -93,8 +94,6 @@ priv fn run(line: Line, asks: std.sync.Channel<Ask>, news: std.sync.Channel<Load
             is_ready = true
             let _ = r.with_window(ui.app.MAIN) { mut sh =>
                 s.icons = load_icons(mut sh)
-                s.glow = load_glow(mut sh)
-                if std.os.target() is .Windows { s.is_frosted = sh.set_glass(ui.GlassKnobs { frost_opacity: 1.0, ..ui.GlassKnobs.glass(.Regular, 8.0) }) }
                 if place is .Some(f) && !is_on_screen(f, sh) && sh.window_display() is .Some(d) { let a = d.visible_rect(); let _ = sh.set_panel_origin(a.x + 40.0, a.y + 40.0) }
             }
             s.settings.rebind = true
@@ -137,6 +136,7 @@ priv fn run(line: Line, asks: std.sync.Channel<Ask>, news: std.sync.Channel<Load
                 for q in std.mem.replace(mut s.sync.requests, []) { let _ = requests.send(q.clone()) }
                 for o in std.mem.replace(mut s.sync.orders, []) { let _ = orders.send(o.clone()) }
                 if changed { s.drop_pictures(mut lw.sh) }
+                if s.visible && frost.step(mut lw.sh, mut lw.session.scene, s.config.blur.to_f32()) { s.frost = frost.image; changed = true }
             }
         }
         for ask in std.mem.replace(mut s.asks, []) {
@@ -191,7 +191,7 @@ pub fn State.save_soon(mut s: State) -> bool needs { std.sys.Fs } {
 }
 
 /// Runs the window beside the threads that read pictures and open links.
-priv fn serve(line: Line, own: Option<Install>) -> (u8, str) needs { ui.WindowHost, nako.native.Files, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks, tls.Tls, http.Tls, http.HostLookup, nanotes.macos.Bundle, Phone } {
+priv fn serve(line: Line, own: Option<Install>) -> (u8, str) needs { ui.WindowHost, nako.native.Files, nako.native.FrostHost, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks, tls.Tls, http.Tls, http.HostLookup, nanotes.macos.Bundle, Phone } {
     let asks: std.sync.Channel<Ask> = std.sync.Channel.new(0)
     defer std.sync.Channel.release(move asks)
     let news: std.sync.Channel<Loaded> = std.sync.Channel.new(0)
@@ -231,7 +231,7 @@ priv fn serve(line: Line, own: Option<Install>) -> (u8, str) needs { ui.WindowHo
 }
 
 /// `--toggle` shows or hides the running copy, or starts one. Without it a second start only shows it.
-pub fn start() -> u8 needs { std.sys.ProcSys, ui.WindowHost, nako.native.Files, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.Unix, std.tasks.Tasks, tls.Tls, http.Tls, http.HostLookup, nanotes.macos.Bundle, Phone } {
+pub fn start() -> u8 needs { std.sys.ProcSys, ui.WindowHost, nako.native.Files, nako.native.FrostHost, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.Unix, std.tasks.Tasks, tls.Tls, http.Tls, http.HostLookup, nanotes.macos.Bundle, Phone } {
     let folder = config_folder()
     let opened = try Line.open(folder)
     match move opened {
