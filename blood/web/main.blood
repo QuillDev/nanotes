@@ -40,7 +40,7 @@ pub fn open(origin: [u8], settings: [u8], name: [u8]) -> u64 {
         let r = ui.app.Runner.open<ui.app.Main, nanotes.desktop.Msg>()
         r.set_quit_policy(.Explicit)
         r.set_idle_wait_ms(50)
-        for (face, file) in [(nanotes.desktop.SANS, "Inter-Regular"), (nanotes.desktop.SANS_MEDIUM, "Inter-Medium"), (nanotes.desktop.SANS_BOLD, "Inter-SemiBold"), (nanotes.desktop.SANS_SLANT, "Inter-Oblique")] { r.font(face, "$file.ttf") }
+        for (face, file) in [(nanotes.desktop.SANS, "Inter-Medium"), (nanotes.desktop.SANS_MEDIUM, "Inter-Medium"), (nanotes.desktop.SANS_BOLD, "Inter-SemiBold"), (nanotes.desktop.SANS_SLANT, "Inter-MediumItalic")] { r.font(face, "$file.ttf") }
         let s = nanotes.desktop.State { root: ROOT }
         s.config = nanotes.core.read_config(std.text.from_utf8_lossy(settings))
         s.config.notes_dir = ROOT

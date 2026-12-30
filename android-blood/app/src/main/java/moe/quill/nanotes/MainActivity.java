@@ -77,7 +77,7 @@ public final class MainActivity extends ComponentActivity {
         File fonts = new File(files, "fonts");
         Files.createDirectories(config.toPath());
         Files.createDirectories(fonts.toPath());
-        for (String name : new String[] {"Inter-Regular.ttf", "Inter-Medium.ttf", "Inter-SemiBold.ttf", "Inter-Oblique.ttf"}) {
+        for (String name : new String[] {"Inter-Regular.ttf", "Inter-Medium.ttf", "Inter-SemiBold.ttf", "Inter-MediumItalic.ttf"}) {
             try (InputStream in = getAssets().open(name)) {
                 Files.copy(in, new File(fonts, name).toPath(), StandardCopyOption.REPLACE_EXISTING);
             }

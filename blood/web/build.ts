@@ -13,7 +13,7 @@ await $`sh nako-native/scripts/copy-web-host.sh build/web`.cwd(blood);
 
 const data = async (path: string, type: string) => `data:${type};base64,${Buffer.from(await Bun.file(path).arrayBuffer()).toString("base64")}`;
 const fonts: Record<string, string> = {};
-for (const name of ["Inter-Regular", "Inter-Medium", "Inter-SemiBold", "Inter-Oblique"]) fonts[name] = await data(join(blood, `desktop/fonts/${name}.ttf`), "font/ttf");
+for (const name of ["Inter-Regular", "Inter-Medium", "Inter-SemiBold", "Inter-MediumItalic"]) fonts[name] = await data(join(blood, `desktop/fonts/${name}.ttf`), "font/ttf");
 const assets = `export const app = ${JSON.stringify(await data(join(made, "app.wasm"), "application/wasm"))}, fonts = ${JSON.stringify(fonts)}`;
 const shaders = JSON.stringify(await data(join(made, "shaders.wgsl"), "text/plain"));
 

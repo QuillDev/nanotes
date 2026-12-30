@@ -5,7 +5,7 @@ pub const SANS: u8 = 16
 pub const SANS_MEDIUM: u8 = 17
 pub const SANS_BOLD: u8 = 18
 pub const SANS_SLANT: u8 = 19
-pub const BODY: f32 = 15.0
+pub const BODY: f32 = 18.0
 priv const CODE: f32 = 13.5
 pub const CODE_PAD: f32 = 14.0
 pub const HEAD_H: f32 = 32.0
@@ -37,7 +37,7 @@ priv fn tone_ink(tone: syntax.Tone) -> u32 {
 }
 
 priv fn heading_size(level: u64) -> (f32, f32) {
-    match level { 1 => (25.8, 33.0), 2 => (21.9, 29.4), 3 => (18.75, 26.3), 4 => (16.8, 24.4), 5 => (15.6, 23.4), _ => (15.0, 23.3) }
+    match level { 1 => (31.0, 39.6), 2 => (26.3, 35.3), 3 => (22.5, 31.6), 4 => (20.2, 29.3), 5 => (18.7, 28.1), _ => (18.0, 28.0) }
 }
 
 /// The shown stretches of a line, without its hidden marks, box or dot.
