@@ -7,11 +7,13 @@
 // usage: NANOTES_UPDATE_KEY=<key> [NANOTES_UPDATE_KEY_PASSWORD=<pw>] node sign-update.mjs <file>...
 // The key is the base64 minisign secret key file the release workflow holds as a repo secret.
 import { createPrivateKey, scryptSync, sign } from "node:crypto"
-import { createReadStream, writeFileSync } from "node:fs"
+import { createReadStream, readFileSync, writeFileSync } from "node:fs"
 import { basename } from "node:path"
 import { fileURLToPath } from "node:url"
 
 import blake from "blakejs"
+
+const { version } = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8"))
 
 /** libsodium's scrypt parameter choice for minisign's opslimit/memlimit. */
 function scryptParams(opslimit, memlimit) {
@@ -65,7 +67,9 @@ async function blake2b512File(path) {
 /** The `.sig` contents for `path`: base64 of the minisign signature text. */
 export async function signFile(path, secretKey, timestamp = Math.floor(Date.now() / 1000)) {
   const signature = sign(null, await blake2b512File(path), secretKey.key)
-  const trustedComment = `timestamp:${timestamp}\tfile:${basename(path)}`
+  const name = basename(path)
+  // The APK keeps one name across releases, so its note says which version it is.
+  const trustedComment = `timestamp:${timestamp}\tfile:${name}${name.endsWith(".apk") ? `\tversion:${version}` : ""}`
   const globalSignature = sign(null, Buffer.concat([signature, Buffer.from(trustedComment)]), secretKey.key)
   const text = [
     "untrusted comment: signature from nanotes secret key",

@@ -63,7 +63,9 @@ priv fn feed(own: Install) -> nako.update.Feed {
 priv fn install(own: Install, r: nako.update.Release) -> Update needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, http.Tls, http.HostLookup } {
     if !r.url.starts_with("https://") && !own.is_test { return .Failed("The update's address isn't allowed") }
     let name = file_for(own, r.version)
-    let bytes = match move (try nako.update.download(feed(own), r, own.key, .File(name.clone()), MOST_BYTES, DOWNLOAD_MS)) {
+    // Android's file name has no version, so its note names one.
+    let rule: nako.update.Note = if own.system == "android-arm64" { .VersionAndFile(name.clone()) } else { .File(name.clone()) }
+    let bytes = match move (try nako.update.download(feed(own), r, own.key, rule, MOST_BYTES, DOWNLOAD_MS)) {
         .Ok(data) => data,
         .Err(.Unsigned) => return .Failed("The update isn't signed by nanotes"),
         .Err(.WrongFile) | .Err(.WrongVersion) => return .Failed("The update was signed for another version"),
