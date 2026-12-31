@@ -1,6 +1,6 @@
 # Releasing NaNotes
 
-NaNotes ships the Blood apps in `blood/` for macOS 15+ (Apple Silicon and Intel), Windows (x64), Linux (x86_64, glibc 2.38+) and Android 10+ (arm64). `blood/release/build.sh` builds them all on one Linux machine; its header lists what it needs. The `Release` workflow then signs the desktop updates and publishes.
+NaNotes ships the Blood apps in `blood/` for macOS 15+ (Apple Silicon and Intel), Windows (x64), Linux (x86_64, glibc 2.38+) and Android 10+ (arm64). `blood/release/build.sh` builds them all on one Linux machine; its header lists what it needs. It signs both Mac apps with our Developer ID and has Apple notarize them, and fails if Apple refuses. The `Release` workflow then signs the desktop updates and publishes.
 
 ## Cutting a release
 

@@ -127,14 +127,7 @@ jobs:
 
             app "NaNotes.app"
 
-            postflight do
-              system_command "/usr/bin/xattr",
-                             args: ["-dr", "com.apple.quarantine", "#{appdir}/NaNotes.app"],
-                             must_succeed: false
-            end
-
             caveats <<~EOS
-              NaNotes is unsigned/ad-hoc signed, so this cask clears macOS quarantine on install.
               Press Option+N to toggle the overlay from any app, or Cmd+O to open settings.
             EOS
 
