@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Builds every app for the version in package.json: build.sh <output folder>. Publishes nothing.
 # Needs docker, bwrap, clang, lld, LLVM tools, makensis, dpkg-deb, rcodesign, a macOS SDK (MAC_SDK), the Windows SDK as
-# cargo-xwin unpacks it (XWIN), the Android SDK, and NANOTES_ANDROID_KEYSTORE with its password.
+# cargo-xwin unpacks it (XWIN), the Android SDK, NANOTES_ANDROID_KEYSTORE with its password,
+# and the Mac signing and notary keys in Nako's vault.
 set -euo pipefail
 : "${NANOTES_ANDROID_KEYSTORE:?}" "${NANOTES_ANDROID_KEYSTORE_PASSWORD:?}"
 out=$(realpath -m "$1"); mkdir -p "$out"
@@ -79,7 +80,8 @@ for arch in arm64 x86_64; do
   cp -r blood/desktop/fonts "$c/Resources/fonts"
   cp desktop/icons/icon.icns "$c/Resources/"
   sed "s/@VERSION@/$v/" blood/macos/Info.plist >"$c/Info.plist"
-  rcodesign sign "$work/$name/NaNotes.app"
+  nako secret run NAKO_MACOS_DEVELOPER_ID_CERT -- nako secret run NAKO_MACOS_DEVELOPER_ID_KEY -- \
+    nako secret run NAKO_MACOS_NOTARY_API_KEY -- bash blood/macos/sign.sh "$work/$name/NaNotes.app"
   chmod -R u+rwX,go+rX "$work/$name/NaNotes.app"
   tar --owner=0 --group=0 -czf "$out/NaNotes_${v}_$name.app.tar.gz" -C "$work/$name" NaNotes.app
 done
